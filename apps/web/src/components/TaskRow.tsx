@@ -6,7 +6,6 @@ import {
   Clock3,
   Copy,
   FileAudio2,
-  FileDown,
   FileImage,
   FileVideo2,
   FolderDown,
@@ -15,14 +14,13 @@ import {
   HardDrive,
   Link2,
   LoaderCircle,
-  MoreHorizontal,
   RotateCcw,
   Trash2,
   X,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { platformLabel, qualityMeta, taskProgress, type TaskSnapshot } from '@mediagrab/shared'
+import { isCancellable, platformLabel, qualityMeta, taskProgress, type TaskSnapshot } from '@mediagrab/shared'
 import { fetchWithCoreAuth } from '../api'
 import { isDesktop, openDownloadFile } from '../native'
 import { PlatformLogo } from './PlatformLogo'
@@ -36,13 +34,13 @@ export function isTerminalTask(task: TaskSnapshot): boolean {
 
 function taskStatusLabel(status: TaskSnapshot['status']): string {
   const labels: Record<TaskSnapshot['status'], string> = {
-    queued: '已加入队列',
-    waiting: '等待中',
+    queued: '待启动',
+    waiting: '排队中',
     downloading: '下载中',
-    merging: '合并中',
+    merging: '处理中',
     success: '下载成功',
     fail: '失败',
-    stopped: '已停止',
+    stopped: '已取消',
   }
   return labels[status]
 }
@@ -80,14 +78,15 @@ function formatElapsedDuration(milliseconds: number): string {
 }
 
 function phaseLabel(task: TaskSnapshot): string {
-  if (task.status === 'queued') return '等待手动下载'
-  if (task.status === 'waiting') return '等待调度'
-  if (task.status === 'merging') return '处理中'
+  if (task.status === 'success') return '已完成'
+  if (task.status === 'merging' || (task.status === 'downloading' && task.phase === 'merge')) {
+    return task.mode === 'video+audio' ? '正在合并' : task.mode === 'audio' ? '处理音频' : '保存文件'
+  }
+  if (task.status !== 'downloading') return taskStatusLabel(task.status)
   if (task.phase === 'video') return '下载视频'
   if (task.phase === 'audio') return '下载音频'
   if (task.phase === 'image') return '下载图片'
-  if (task.phase === 'done' || task.status === 'success') return '已完成'
-  return task.status === 'fail' ? '下载失败' : task.status === 'stopped' ? '已停止' : '准备中'
+  return '准备中'
 }
 
 function detailsStatus(task: TaskSnapshot, downloadResult?: DownloadResult): string {
@@ -124,16 +123,30 @@ export interface TaskRowProps {
 export function TaskRow({ task, variant = 'detail', selected = false, isHistory = false, onSelect, downloadDirectory, downloadResult, onCancel, onStart, onRetry, onRemove, removeLabel = '删除历史任务', onDownloadResult }: TaskRowProps) {
   const [isSaving, setIsSaving] = useState(false)
   const [busyAction, setBusyAction] = useState<'cancel' | 'start' | 'retry' | 'remove' | null>(null)
+  const openRef = useRef<HTMLButtonElement>(null)
+  const dialogRef = useRef<HTMLElement>(null)
   const [showDetails, setShowDetails] = useState(false)
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
 
   useEffect(() => {
     if (!showDetails) return
+    const trigger = openRef.current
+    const buttons = dialogRef.current?.querySelectorAll('button')
+    buttons?.[0]?.focus()
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setShowDetails(false)
+      if (event.key !== 'Tab' || !buttons?.length) return
+      const first = buttons[0], last = buttons[buttons.length - 1]
+      if (document.activeElement === (event.shiftKey ? first : last)) {
+        event.preventDefault()
+        ;(event.shiftKey ? last : first)?.focus()
+      }
     }
     window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      trigger?.focus({ preventScroll: true })
+    }
   }, [showDetails])
 
   async function runAction(action: 'cancel' | 'start' | 'retry' | 'remove', handler: (id: string) => void | Promise<void>) {
@@ -224,87 +237,94 @@ export function TaskRow({ task, variant = 'detail', selected = false, isHistory 
   }
 
   const terminal = isTerminalTask(task)
-  const canCancelFromRow = !terminal && task.status !== 'queued' && onCancel !== undefined
+  const cancellable = isCancellable(task.status) && onCancel !== undefined
   const title = task.title || task.bvid || task.input
   const modeLabel = task.mode === 'image' ? '图片' : task.mode === 'audio'
     ? `音频 ${task.audioContainer ?? 'm4a'}`
     : task.mode === 'video' ? '仅视频' : '视频 + 音频'
   const resolutionLabel = task.qualityLabel ?? (task.qn === undefined ? '' : qualityMeta(task.qn)?.label ?? `${task.qn}P`)
-  const progress = task.status === 'success' ? 1 : taskProgress(task)
+  const processing = task.status === 'merging' || task.phase === 'merge'
+  const transferring = task.status === 'downloading' && !processing && task.phase !== 'pending'
+  const percent = task.status === 'success' ? 100
+    : task.totalBytes > 0 && !processing && task.downloadedBytes < task.totalBytes
+      ? Math.floor(taskProgress(task) * 100) : undefined
   const averageSpeedBps = task.transferDurationMs && task.downloadedBytes > 0
     ? Math.round(task.downloadedBytes * 1000 / task.transferDurationMs)
     : 0
   const transferSize = task.totalBytes > 0
     ? `${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)}`
     : `${formatBytes(task.downloadedBytes)} 已下载`
-  const remainingSeconds = task.speedBps > 0 && task.totalBytes > task.downloadedBytes
+  const remainingSeconds = transferring && task.speedBps > 0 && task.totalBytes > task.downloadedBytes
     ? (task.totalBytes - task.downloadedBytes) / task.speedBps
     : 0
+  const speed = transferring && task.speedBps > 0 ? `${formatBytes(task.speedBps)}/s` : ''
+  const phase = phaseLabel(task)
+  const showBar = task.status === 'downloading' || task.status === 'merging'
+  const progressBar = <span className={`task-progress-bar ${percent === undefined ? 'indeterminate' : ''}`}
+    role="progressbar" aria-label={phase} aria-valuenow={percent}>
+    <span style={percent === undefined ? undefined : { width: `${percent}%` }} />
+  </span>
+  const progressText = transferring && percent !== undefined ? `${percent}%` : transferring ? formatBytes(task.downloadedBytes) : ''
 
   const savedAt = new Date(task.updatedAt)
   const savedAtLabel = Number.isFinite(savedAt.getTime()) ? savedAt.toLocaleString() : ''
-  // The task status describes the core download. A later save/open attempt is
-  // a separate client-side action and must not replace the completed checkmark
-  // with a failure X in the task list.
-  const indicatorStatus = task.status
-  const resourceLabel = [modeLabel, resolutionLabel].filter(Boolean).join(' · ')
   const statusLabel = detailsStatus(task, downloadResult)
   const statusClass = downloadResult?.status === 'fail' ? 'fail' : task.status
   const errorDetails = downloadResult?.status === 'fail' ? downloadResult.error : task.error
   const sourceLink = task.input || task.sourceId || task.bvid || '未提供'
   const outputFiles = task.files.length > 0 ? task.files : task.fileName ? [{ kind: task.mode === 'audio' ? 'audio' as const : task.mode === 'image' ? 'image' as const : 'video' as const, fileName: task.fileName, legacy: true }] : []
-  const bundledOutput = task.mode === 'video+audio' && outputFiles.length > 1
-  const downloadLabel = bundledOutput ? '视频和音频' : outputFiles[0]?.kind === 'audio' ? '音频' : outputFiles[0]?.kind === 'image' ? '图片' : '视频'
   return (
     <div
-      className={`${variant === 'compact' ? 'task-row' : `task-view-row ${terminal ? 'terminal' : ''}`} ${selected ? 'is-selected' : ''} ${canCancelFromRow ? 'task-row-scanning' : ''}`}
+      className={`${variant === 'compact' ? 'task-row' : `task-view-row ${terminal ? 'terminal' : ''}`} ${selected ? 'is-selected' : ''}`}
       role="listitem"
-      tabIndex={onSelect ? 0 : undefined}
       aria-current={selected ? 'true' : undefined}
-      aria-label={canCancelFromRow ? `${title}，下载中，点击取消` : title}
-      data-tooltip={canCancelFromRow ? '点击任务块取消下载' : undefined}
-      onClick={(event) => {
-        if (event.target instanceof Element && event.target.closest('button')) return
-        if (canCancelFromRow) void runAction('cancel', onCancel!)
-        else onSelect?.(task.id)
-      }}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
-        event.preventDefault()
-        if (canCancelFromRow) void runAction('cancel', onCancel!)
-        else onSelect?.(task.id)
-      }}
     >
-      <TaskIconTooltip label={platformLabel[task.platform]}>
-        <span className={`task-platform-icon ${task.platform}`} role="img" aria-label={platformLabel[task.platform]} tabIndex={0}>
+      <button ref={openRef} type="button" className="task-open" aria-haspopup="dialog"
+        aria-label={`查看任务详情，${title}，${phase}`}
+        onClick={() => { onSelect?.(task.id); setShowDetails(true) }}>
+        <span className={`task-platform-icon ${task.platform}`} data-tooltip={platformLabel[task.platform]}>
           {task.platform === 'unknown' ? <FileVideo2 /> : <PlatformLogo platform={task.platform} />}
         </span>
-      </TaskIconTooltip>
-      <span className="task-title">
-        <strong data-tooltip={title}>{title}</strong>
-        <span className="task-meta">
-          <span className={`task-mode-tag ${task.mode}`} data-tooltip={modeLabel}>{modeLabel}</span>
-          {resolutionLabel !== '' && <span className="task-resolution-tag" data-tooltip={resolutionLabel}>{resolutionLabel}</span>}
+        <span className="task-title">
+          <strong data-tooltip={title}>{title}</strong>
+          {variant === 'detail' ? <span className="task-meta">
+            <span className={`task-mode-tag ${task.mode}`}>{modeLabel}</span>
+            {resolutionLabel !== '' && <span className="task-resolution-tag" data-tooltip={resolutionLabel}>{resolutionLabel}</span>}
+            {task.status === 'fail' && task.error && <small className="task-failure" data-tooltip={task.error}>{task.error}</small>}
+          </span> : <small>{[phase, progressText, speed].filter(Boolean).join(' · ')}</small>}
         </span>
-      </span>
-      {variant === 'detail' && task.status !== 'queued' && <TaskStatusIndicator status={indicatorStatus} error={task.error} />}
+        {variant === 'detail' && <span className={`task-state ${task.status} ${showBar ? 'running' : ''}`}>
+          <span className="task-state-line">
+            <span>{phase}</span>
+            {transferring && <span className="task-rate">{[progressText, speed, remainingSeconds > 0 && formatDuration(remainingSeconds)].filter(Boolean).join(' · ')}</span>}
+          </span>
+          {showBar && progressBar}
+        </span>}
+      </button>
       <span className="task-actions">
-        {task.status === 'queued' && onStart !== undefined && <TaskIconButton className="task-action" type="button" label={busyAction === 'start' ? '正在启动下载' : `下载${task.mode === 'video+audio' ? '视频和音频' : task.mode === 'image' ? '图片' : task.mode === 'audio' ? '音频' : '视频'}文件`} onClick={() => void runAction('start', onStart)} disabled={busyAction !== null} aria-busy={busyAction === 'start'}>{busyAction === 'start' ? <LoaderCircle className="spin" /> : <ArrowDownToLine />}</TaskIconButton>}
+        {task.status === 'queued' && onStart && <button className="task-command start" type="button" onClick={() => void runAction('start', onStart)} disabled={busyAction !== null}>
+          {busyAction === 'start' ? <LoaderCircle className="spin" /> : <ArrowDownToLine />}开始
+        </button>}
+        {cancellable && <button className="task-command cancel" type="button" onClick={() => void runAction('cancel', onCancel)} disabled={busyAction !== null}>
+          {busyAction === 'cancel' ? <LoaderCircle className="spin" /> : <X />}取消
+        </button>}
         {variant === 'detail' && task.status === 'success' && outputFiles.length > 0 && (
-          <TaskIconButton className="task-action" type="button" label={isSaving ? (isHistory && isDesktop() ? '正在打开文件…' : '正在下载文件…') : `${isHistory && isDesktop() ? '打开' : '下载'}${downloadLabel}文件`} onClick={() => void downloadFile()} disabled={isSaving || busyAction !== null} aria-busy={isSaving}>
-            {isHistory ? (isDesktop() ? <FolderOpen /> : <FolderDown />) : <ArrowDownToLine />}
-          </TaskIconButton>
+          <button className="task-command start" type="button" onClick={() => void downloadFile()} disabled={isSaving || busyAction !== null} aria-busy={isSaving}>
+            {isSaving ? <LoaderCircle className="spin" /> : isHistory && isDesktop() ? <FolderOpen /> : <FolderDown />}
+            {isHistory && isDesktop() ? '打开文件' : '保存文件'}
+          </button>
         )}
-        {terminal && onRetry !== undefined && <TaskIconButton className="task-action" type="button" label={busyAction === 'retry' ? '正在重新下载' : '重新下载'} onClick={() => void runAction('retry', onRetry)} disabled={busyAction !== null} aria-busy={busyAction === 'retry'}>{busyAction === 'retry' ? <LoaderCircle className="spin" /> : isHistory ? <FileDown /> : <RotateCcw />}</TaskIconButton>}
-        {variant === 'detail' && <TaskIconButton className="task-action" type="button" label="更多任务信息" onClick={() => setShowDetails(true)}><MoreHorizontal /></TaskIconButton>}
-        {(terminal || task.status === 'queued' || variant === 'detail') && onRemove !== undefined && <TaskIconButton className="task-action" type="button" label={busyAction === 'remove' ? '正在删除任务' : removeLabel} onClick={() => void runAction('remove', onRemove)} disabled={busyAction !== null} aria-busy={busyAction === 'remove'}>{busyAction === 'remove' ? <LoaderCircle className="spin" /> : <Trash2 />}</TaskIconButton>}
+        {terminal && onRetry && <button className="task-command retry" type="button" onClick={() => void runAction('retry', onRetry)} disabled={busyAction !== null || isSaving}>
+          {busyAction === 'retry' ? <LoaderCircle className="spin" /> : <RotateCcw />}{task.status === 'fail' ? '重试' : '重新下载'}
+        </button>}
+        {(terminal || task.status === 'queued') && onRemove && <TaskIconButton className="task-action" type="button" label={busyAction === 'remove' ? '正在删除任务' : removeLabel} onClick={() => void runAction('remove', onRemove)} disabled={busyAction !== null || isSaving} aria-busy={busyAction === 'remove'}>{busyAction === 'remove' ? <LoaderCircle className="spin" /> : <Trash2 />}</TaskIconButton>}
       </span>
       {showDetails && createPortal(<div className="modal-backdrop task-details-backdrop" role="presentation" onClick={() => setShowDetails(false)}>
-        <section className="task-details-modal" role="dialog" aria-modal="true" aria-labelledby={`task-details-title-${task.id}`} onClick={(event) => event.stopPropagation()}>
+        <section ref={dialogRef} className="task-details-modal" role="dialog" aria-modal="true" aria-labelledby={`task-details-title-${task.id}`} onClick={(event) => event.stopPropagation()}>
           <div className="modal-heading task-details-heading">
             <div className="task-details-heading-copy">
               <span className={`task-platform-icon ${task.platform}`} aria-hidden="true">{task.platform === 'unknown' ? <FileVideo2 /> : <PlatformLogo platform={task.platform} />}</span>
-              <div><h2 id={`task-details-title-${task.id}`}>任务详情</h2></div>
+              <div><h2 id={`task-details-title-${task.id}`}>任务详情</h2><span className="task-details-title" data-tooltip={title}>{title}</span></div>
             </div>
             <button className="icon-button" type="button" data-tooltip="关闭详情" aria-label="关闭详情" onClick={() => setShowDetails(false)}><X /></button>
           </div>
@@ -334,13 +354,13 @@ export function TaskRow({ task, variant = 'detail', selected = false, isHistory 
               <section className="task-detail-file-item"><span className="task-detail-inline-icon large"><CalendarClock /></span><div><strong className="task-detail-label">更新时间</strong><span className="task-detail-file-value" data-tooltip={savedAtLabel}>{savedAtLabel || '未知'}</span></div></section>
             </div>
             {task.status !== 'queued' && <section className="task-detail-section task-detail-progress">
-              <div className="task-detail-section-heading"><span><Gauge /></span><div><small>{terminal ? '下载记录' : phaseLabel(task)}</small><strong>{task.status === 'success' || task.totalBytes > 0 ? `${Math.round(progress * 100)}%` : terminal ? '总进度未知' : '下载进度'}</strong></div><span className="task-detail-progress-size">{transferSize}</span></div>
-              {(task.status === 'success' || task.totalBytes > 0 || !terminal) && <span className={`task-progress-bar ${task.totalBytes <= 0 && !terminal ? 'indeterminate' : ''}`}><span style={{ width: `${Math.round(progress * 100)}%` }} /></span>}
+              <div className="task-detail-section-heading"><span><Gauge /></span><div><small>{terminal ? '下载记录' : phase}</small><strong>{percent !== undefined ? `${percent}%` : processing && !terminal ? '正在处理' : '总进度未知'}</strong></div><span className="task-detail-progress-size">{transferSize}</span></div>
+              {(percent !== undefined || showBar) && progressBar}
               <small className="task-detail-progress-meta">{terminal
                 ? `平均速率 ${averageSpeedBps > 0 ? `${formatBytes(averageSpeedBps)}/s` : '无记录'} · 传输耗时 ${task.transferDurationMs ? formatElapsedDuration(task.transferDurationMs) : '无记录'}`
-                : `${task.speedBps > 0 ? `${formatBytes(task.speedBps)}/s` : '正在准备下载'}${remainingSeconds > 0 ? ` · ${formatDuration(remainingSeconds)}` : ''}`}</small>
+                : processing ? '传输完成，正在生成文件' : [speed || phase, remainingSeconds > 0 && formatDuration(remainingSeconds)].filter(Boolean).join(' · ')}</small>
             </section>}
-            {errorDetails && <section className="task-detail-error"><CircleAlert /><div><strong>错误原因</strong><p>{errorDetails}</p></div></section>}
+            {errorDetails && task.status !== 'stopped' && <section className="task-detail-error"><CircleAlert /><div><strong>错误原因</strong><p>{errorDetails}</p></div></section>}
           </div>
         </section>
       </div>, document.body)}

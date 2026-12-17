@@ -126,8 +126,8 @@ export function MediaPreview({ parsed, genericParsed, selectedQuality, selectedS
       {parsed === null && genericParsed === null ? (
         <div className="result-empty">
           <div className="empty-graphic"><div className="empty-play"><ArrowDownToLine /></div><span className="empty-spark spark-a" /><span className="empty-spark spark-b" /></div>
-          <strong>等待一个链接</strong>
-          <p>粘贴链接后，媒体信息将在这里显示</p>
+          <strong>{isParsing ? '正在解析链接…' : '等待一个链接'}</strong>
+          <p>{isParsing ? '正在获取媒体信息和可用资源' : '粘贴链接后，媒体信息将在这里显示'}</p>
         </div>
       ) : parsed !== null ? (
         <div className="media-result">
@@ -150,7 +150,7 @@ export function MediaPreview({ parsed, genericParsed, selectedQuality, selectedS
             <div className="quality-list resolution-list">
               <div className="resource-label"><strong>视频清晰度</strong><span>{parsed.qualities.length} 个档位</span></div>
               <div className="quality-options">
-                {parsed.qualities.map((item) => <button key={item.qn} type="button" aria-pressed={item.qn === selectedQuality} disabled={!item.available} data-tooltip={`${qualityLabel(item)}${item.available ? '' : ` · ${item.reason}`}`} className={`quality-option ${item.qn === selectedQuality ? 'selected' : ''} ${item.available ? '' : 'unavailable'}`} onClick={() => onSelectQuality(item.qn)}><span className="quality-option-heading"><span>{qualityLabel(item)}</span>{item.qn === selectedQuality && <Check aria-hidden="true" />}</span>{!item.available && <small>{item.reason}</small>}</button>)}
+                {parsed.qualities.map((item) => <button key={item.qn} type="button" aria-pressed={item.qn === selectedQuality} disabled={isParsing || !item.available} data-tooltip={`${qualityLabel(item)}${item.available ? '' : ` · ${item.reason}`}`} className={`quality-option ${item.qn === selectedQuality ? 'selected' : ''} ${item.available ? '' : 'unavailable'}`} onClick={() => onSelectQuality(item.qn)}><span className="quality-option-heading"><span>{qualityLabel(item)}</span>{item.qn === selectedQuality && <Check aria-hidden="true" />}</span>{!item.available && <small>{item.reason}</small>}</button>)}
               </div>
             </div>
           </div>
@@ -174,7 +174,7 @@ export function MediaPreview({ parsed, genericParsed, selectedQuality, selectedS
                 {[...genericParsed.streams].sort((left, right) => Number(right.available) - Number(left.available)).map((stream) => {
                   const label = stream.kind === 'audio' ? `音频 ${stream.label || ''}`.trim() : stream.kind === 'image' ? stream.label || '图片' : stream.label || '视频'
                   const detail = stream.available ? stream.codecs || stream.mimeType || '媒体流' : stream.reason || '暂不可用'
-                  return <button key={stream.id} type="button" disabled={!stream.available} aria-pressed={selectedStreamId === stream.id} data-tooltip={`${label} · ${detail}`} className={`stream-option ${selectedStreamId === stream.id ? 'selected' : ''} ${stream.available ? '' : 'unavailable'}`} onClick={() => onSelectStream(stream.id)}>
+                  return <button key={stream.id} type="button" disabled={isParsing || !stream.available} aria-pressed={selectedStreamId === stream.id} data-tooltip={`${label} · ${detail}`} className={`stream-option ${selectedStreamId === stream.id ? 'selected' : ''} ${stream.available ? '' : 'unavailable'}`} onClick={() => onSelectStream(stream.id)}>
                     <span className="stream-kind" aria-hidden="true">{stream.kind === 'audio' ? <Music2 /> : stream.kind === 'image' ? <ImageIcon /> : <Play fill="currentColor" strokeWidth={1.5} />}</span>
                     <span className="stream-copy"><strong>{label}</strong><small>{detail}</small></span>
                     <span className="stream-check" aria-hidden="true">{selectedStreamId === stream.id && <Check />}</span>

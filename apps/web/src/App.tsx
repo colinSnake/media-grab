@@ -12,14 +12,12 @@ import {
   Check,
   Clock3,
   ChevronDown,
-  FolderDown,
   Globe2,
   Link2,
   ListChecks,
   LoaderCircle,
   Monitor,
   Moon,
-  Music2,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
@@ -38,12 +36,11 @@ import type {
   CookieAccountPlatform,
   DownloadMode,
   PublicMediaParseResult,
-  ParseResult,
   Platform,
   TaskSnapshot,
 } from '@mediagrab/shared'
 import { compareTaskCreation, detectPlatform, platformCatalog, platformLabel, taskDedupeKey } from '@mediagrab/shared'
-import { cancelTask, clearCookie, createTask, getAccounts, getConfig, getCookieStatus, getExtractorStatus, getHealth, getTaskEventConnection, getTasks, importBiliAccount, isAccountAuthenticationError, parseMedia, parseUniversalMedia, patchConfig, removeAccount, removeTask, retryTask, saveCookie, startTask, verifyAccount, RequestError, type HealthResponse, type ExtractorStatus } from './api'
+import { cancelTask, clearCookie, createTask, getAccounts, getConfig, getCookieStatus, getExtractorStatus, getFfmpegStatus, getHealth, getTaskEventConnection, getTasks, importBiliAccount, isAccountAuthenticationError, parseMedia, parseUniversalMedia, patchConfig, removeAccount, removeTask, retryTask, saveCookie, startTask, verifyAccount, RequestError, type HealthResponse, type MediaToolStatus } from './api'
 import logoUrl from './assets/mediagrab-logo-small.svg'
 import { TaskRow, type DownloadResult } from './components/TaskRow'
 import { TaskIconTooltip } from './components/TaskIconTooltip'
@@ -53,6 +50,7 @@ import { isTerminalTask } from './components/TaskRow'
 import { SettingsModal } from './components/SettingsModal'
 import { MediaPreview } from './components/MediaPreview'
 import { PlatformLogo } from './components/PlatformLogo'
+import { prepareDownload, type DownloadPreview } from './lib/download-selection'
 import { modeOptions } from './lib/options'
 import { applyCookieStatus, invalidateAccount, type CookieAccountState } from './lib/account-state'
 import { chooseDownloadDirectory, notifyDownloadFinished } from './native'
@@ -75,7 +73,6 @@ const themeLabels: Record<ThemeMode, string> = {
 }
 
 const sourcePlatforms = platformCatalog.filter((platform) => platform.parse)
-const defaultPlatform = sourcePlatforms[0]?.platform ?? 'bilibili'
 const heroTitlePrimary = '把喜欢的内容，'
 const heroTitleAccent = '带回本地。'
 const heroTitle = `${heroTitlePrimary}${heroTitleAccent}`
@@ -116,7 +113,6 @@ function App() {
     return window.matchMedia('(max-width: 760px)').matches
   })
   const [heroTitleLength, setHeroTitleLength] = useState(0)
-  const [activePlatform, setActivePlatform] = useState<Platform>(defaultPlatform)
   const [historyPlatform, setHistoryPlatform] = useState<HistoryPlatformFilter>('all')
   const [historyFilterOpen, setHistoryFilterOpen] = useState(false)
   const historyFilterRef = useRef<HTMLDivElement>(null)
@@ -124,8 +120,8 @@ function App() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [input, setInput] = useState('')
   const inputElementRef = useRef<HTMLInputElement>(null)
-  const [parsed, setParsed] = useState<ParseResult | null>(null)
-  const [genericParsed, setGenericParsed] = useState<PublicMediaParseResult | null>(null)
+  const [preview, setPreview] = useState<DownloadPreview | null>(null)
+  const parseController = useRef<AbortController | null>(null)
   const [selectedStreamId, setSelectedStreamId] = useState<string | null>(null)
   const [selectedQuality, setSelectedQuality] = useState<number | null>(null)
   const [mode, setMode] = useState<DownloadMode>('video+audio')
@@ -138,7 +134,9 @@ function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [coreConnection, setCoreConnection] = useState<CoreConnection>('connecting')
   const [coreRetryCount, setCoreRetryCount] = useState(0)
-  const [extractor, setExtractor] = useState<ExtractorStatus | null>(null)
+  const [extractor, setExtractor] = useState<MediaToolStatus | null>(null)
+  const [ffmpeg, setFfmpeg] = useState<MediaToolStatus | null>(null)
+  const [toolRevision, setToolRevision] = useState(0)
   const [config, setConfig] = useState<AppConfig | null>(null)
   const configRef = useRef<AppConfig | null>(null)
   const settingsSaveTailRef = useRef<Promise<void>>(Promise.resolve())
@@ -266,14 +264,13 @@ function App() {
   }, [input])
 
   useEffect(() => {
-    if (!isTauriDesktop()) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         closeSettings()
         setShowTaskSearch(false)
         return
       }
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+      if (!isTauriDesktop() || !(event.metaKey || event.ctrlKey) || event.altKey) return
       if (event.key.toLowerCase() === 'l') {
         event.preventDefault()
         setActiveView('new')
@@ -321,7 +318,6 @@ function App() {
           if (!modeTouchedRef.current) setMode(configData.defaultDownloadMode)
           setAudioContainer(configData.audioContainer)
         }).catch(() => { initialized = false }),
-        getExtractorStatus().then((data) => { if (active) setExtractor(data) }),
         getAccounts().then((data) => { if (active && accountRevision === accountRevisionRef.current) setAccounts(data.accounts) }),
         ...(['douyin', 'xiaohongshu', 'youtube'] as const).map((platform) => getCookieStatus(platform).then((data) => {
           if (!active || accountRevision !== accountRevisionRef.current) return
@@ -368,6 +364,28 @@ function App() {
       window.clearInterval(timer)
     }
   }, [])
+
+  function recheckTools() {
+    setToolRevision(revision => revision + 1)
+  }
+
+  useEffect(() => {
+    setExtractor(null)
+    setFfmpeg(null)
+    if (coreConnection !== 'ready') return
+    const controller = new AbortController()
+    const check = async (load: typeof getFfmpegStatus, update: (status: MediaToolStatus) => void) => {
+      try {
+        const status = await load(controller.signal)
+        if (!controller.signal.aborted) update(status)
+      } catch {
+        if (!controller.signal.aborted) update({ available: false, version: '', path: '', error: '无法检查组件' })
+      }
+    }
+    void check(signal => getExtractorStatus(signal, toolRevision > 0), setExtractor)
+    void check(getFfmpegStatus, setFfmpeg)
+    return () => controller.abort()
+  }, [coreConnection, toolRevision])
 
   // Recheck saved authentication when settings open, regain focus, or stay open.
   useEffect(() => {
@@ -482,108 +500,100 @@ function App() {
   }, [])
 
   const detectedPlatform = useMemo(() => (input.trim() === '' ? null : detectPlatform(input)), [input])
-  const availableQualities = parsed?.qualities.filter((item) => item.available) ?? []
-  const chosenQuality = availableQualities.find((item) => item.qn === selectedQuality) ?? availableQualities[0]
+  const parsed = preview && 'bvid' in preview.result ? preview.result : null
+  const genericParsed = preview && 'streams' in preview.result ? preview.result : null
+  const selectedGenericStream = genericParsed?.streams.find((stream) => stream.id === selectedStreamId)
+  const selection = { input, preview, quality: selectedQuality, streamId: selectedStreamId, mode, audioContainer, ffmpeg: ffmpeg?.available ?? null, extractor: extractor?.available ?? null }
+  const decision = prepareDownload(selection)
+  const canEnqueue = coreConnection === 'ready' && !isParsing && !isEnqueuing && !!decision.request
+  const outputHint = !preview ? '' : coreConnection !== 'ready' ? '正在等待下载服务连接。' : decision.reason
   const listPlatformTasks = historyPlatform === 'all' ? tasks : tasks.filter((task) => task.platform === historyPlatform)
   const historyTasks = listPlatformTasks.filter(isTerminalTask)
   const queueTasks = listPlatformTasks.filter((task) => !isTerminalTask(task))
   const recentTasks = tasks.slice(0, 3)
-  const selectedGenericStream = genericParsed?.streams.find((stream) => stream.id === selectedStreamId)
-  const hasGenericAudio = selectedGenericStream?.combined === true || genericParsed?.streams.some((stream) => stream.kind === 'audio' && stream.available) === true
-  const canEnqueue = parsed !== null || selectedGenericStream?.available === true && (selectedGenericStream.kind === 'image' || mode === 'video' || hasGenericAudio)
-  const viewTitle = activeView === 'upscale' ? '媒体超分' : activeView === 'new' ? '新建任务' : activeView === 'queue' ? '下载队列' : '历史记录'
 
-  useEffect(() => {
-    if (chosenQuality !== undefined && selectedQuality !== chosenQuality.qn) setSelectedQuality(chosenQuality.qn)
-  }, [chosenQuality, selectedQuality])
+  useEffect(() => () => parseController.current?.abort(), [])
 
-  async function handleParse() {
-    if (isParsing) return
-    const value = input.trim()
-    if (value === '') {
-      setNotice({ kind: 'error', text: '先粘贴一个视频链接或平台短链。' })
-      return
-    }
-    setIsParsing(true)
-    setNotice(null)
-    try {
-      if (detectedPlatform === 'unknown' || detectedPlatform === null) {
-        throw new Error('无法识别这个媒体链接，请检查链接是否完整。')
-      }
-      if (detectedPlatform === 'bilibili') {
-        const result = await parseMedia(value)
-        setParsed(result)
-        setGenericParsed(null)
-        setSelectedStreamId(null)
-        setSelectedQuality(result.qualities.find((item) => item.available)?.qn ?? null)
-        setNotice({ kind: 'success', text: '解析完成，可以选择清晰度和输出方式。' })
-      } else {
-        const result = await parseUniversalMedia(value)
-        setGenericParsed(result)
-        setParsed(null)
-        const availableStreams = result.streams.filter((stream) => stream.available)
-        setSelectedStreamId((availableStreams.find((stream) => stream.kind === 'video' && (stream.combined || mode === 'video')) ?? availableStreams.find((stream) => stream.kind === 'video') ?? availableStreams[0])?.id ?? null)
-        if (!result.capabilities.audio && result.capabilities.video) setMode('video')
-        setNotice({ kind: 'success', text: `${platformLabel[detectedPlatform]}解析完成，已展示可用资源。` })
-      }
-    } catch (error) {
-      setNotice({ kind: 'error', text: error instanceof Error ? error.message : '解析失败，请检查链接或稍后重试。' })
-    } finally {
-      setIsParsing(false)
-    }
+  function resetPreview() {
+    parseController.current?.abort()
+    parseController.current = null
+    setIsParsing(false)
+    setPreview(null)
+    setSelectedStreamId(null)
+    setSelectedQuality(null)
   }
 
-  async function handlePageChange(page: number) {
-    if (parsed === null || page === parsed.page) return
+  function changeInput(value: string) {
+    resetPreview()
+    setNotice(null)
+    setInput(value)
+  }
+
+  function selectStream(result: PublicMediaParseResult, id: string | null) {
+    const stream = result.streams.find(item => item.id === id)
+    setSelectedStreamId(id)
+    if (stream?.kind === 'audio') setMode('audio')
+    if (stream?.kind === 'video' && !stream.combined && result.platform !== 'xiaohongshu' &&
+        !result.streams.some(item => item.kind === 'audio' && item.available)) setMode('video')
+  }
+
+  async function handleParse(page?: number) {
+    if (isParsing || isEnqueuing || (page !== undefined && (!parsed || page === parsed.page))) return
+    const source = input.trim()
+    resetPreview()
+    if (!source || detectedPlatform === 'unknown' || detectedPlatform === null) {
+      setNotice({ kind: 'error', text: source ? '无法识别这个媒体链接，请检查链接是否完整。' : '先粘贴一个视频链接或平台短链。' })
+      return
+    }
+    const controller = new AbortController()
+    parseController.current = controller
     setIsParsing(true)
     setNotice(null)
     try {
-      const result = await parseMedia(parsed.input, page)
-      setParsed(result)
-      setSelectedQuality(result.qualities.find((item) => item.available)?.qn ?? null)
-      setNotice({ kind: 'success', text: `已切换到 P${result.page}，资源信息已更新。` })
+      const result = detectedPlatform === 'bilibili'
+        ? await parseMedia(page === undefined ? source : parsed?.input ?? source, page, controller.signal)
+        : await parseUniversalMedia(source, controller.signal)
+      // A late resolution or rejection must not touch the next link, even A → B → A.
+      if (controller.signal.aborted) return
+      if ('bvid' in result) {
+        if (page !== undefined && (result.page !== page || result.bvid !== parsed?.bvid)) {
+          throw new Error('返回的分段与选择不符，请重新解析。')
+        }
+        setSelectedQuality(result.qualities.find(item => item.available)?.qn ?? null)
+      } else {
+        const available = result.streams.filter(item => item.available)
+        const stream = available.find(item => item.kind === 'video' && (item.combined || mode === 'video'))
+          ?? available.find(item => item.kind === 'video') ?? available[0]
+        selectStream(result, stream?.id ?? null)
+      }
+      setPreview({ source, result })
     } catch (error) {
-      setNotice({ kind: 'error', text: error instanceof Error ? error.message : '分 P 解析失败，请稍后重试。' })
+      if (!controller.signal.aborted) setNotice({ kind: 'error', text: error instanceof Error ? error.message : '解析失败，请检查链接或稍后重试。' })
     } finally {
-      setIsParsing(false)
+      if (parseController.current === controller) {
+        parseController.current = null
+        setIsParsing(false)
+      }
     }
   }
 
   async function enqueue() {
-    if (isEnqueuing || (parsed === null && (genericParsed === null || selectedStreamId === null))) return
+    if (!canEnqueue || !decision.request || parseController.current) return
     setIsEnqueuing(true)
     try {
-      const result = parsed !== null
-        ? await createTask({
-            start: false,
-            platform: 'bilibili', input: parsed.input, bvid: parsed.bvid, cid: parsed.cid,
-            qn: chosenQuality?.qn, qualityLabel: chosenQuality?.label, mode, audioContainer, title: parsed.title,
-          })
-        : await createTask({
-            start: false,
-            platform: genericParsed?.platform === 'unknown' ? undefined : genericParsed?.platform, input: genericParsed?.input,
-            streamId: selectedStreamId ?? undefined,
-            qualityLabel: selectedGenericStream === undefined
-              ? undefined
-              : selectedGenericStream.label || (selectedGenericStream.width !== undefined && selectedGenericStream.height !== undefined
-                ? `${selectedGenericStream.width}×${selectedGenericStream.height}`
-                : selectedGenericStream.codecs || selectedGenericStream.mimeType || (selectedGenericStream.kind === 'audio' ? '音频资源' : selectedGenericStream.kind === 'image' ? '图片资源' : '视频资源')),
-            mode: selectedGenericStream?.kind === 'image' ? 'image' : mode, audioContainer, title: genericParsed?.title ?? '',
-          })
+      const result = await createTask(decision.request)
       const task = result.task
       setTasks((current) => uniqueTaskList([task, ...current.filter((item) => item.id !== task.id)]))
       setSelectedTaskId(task.id)
-      setInput('')
-      setParsed(null)
-      setGenericParsed(null)
-      setSelectedStreamId(null)
-      setSelectedQuality(null)
+      changeInput('')
       modeTouchedRef.current = false
       setMode(configRef.current?.defaultDownloadMode ?? mode)
       setActiveView(isTerminalTask(task) ? 'history' : 'queue')
-      setNotice(result.deduplicated
+      setNotice(historyPlatform !== 'all' && historyPlatform !== task.platform
+        ? { kind: 'info', text: '当前来源筛选未显示此任务，选择「全部来源」查看。' }
+        : result.deduplicated
         ? { kind: 'info', text: '相同下载配置已存在，未重复创建任务。' }
-        : { kind: 'success', text: '任务已加入下载队列，点击下载图标开始下载。' })
+        : { kind: 'success', text: '任务已加入队列，点击「开始」下载。' })
     } catch (error) {
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : '任务创建失败。' })
     } finally {
@@ -599,6 +609,7 @@ function App() {
         const next = await patchConfig({ [field]: value })
         configRef.current = next
         setConfig(next)
+        if (field === 'ytDlpPath') recheckTools()
         setDraft((current) => current[field] === value ? { ...current, [field]: next[field] } : current)
         if (field === 'defaultDownloadMode' && !modeTouchedRef.current && parsed === null && genericParsed === null) setMode(next.defaultDownloadMode)
         const errors = { ...settingsErrorsRef.current }
@@ -826,7 +837,10 @@ function App() {
         <div className="sidebar-label sources-label">平台来源</div>
         <nav className="source-nav" aria-label="平台筛选">
           {sourcePlatforms.map((platform) => (
-            <button key={platform.platform} type="button" data-tooltip={platform.label} className={`source-item tooltip-target ${platform.platform} ${activePlatform === platform.platform ? 'selected' : ''}`} onClick={() => setActivePlatform(platform.platform)}>
+            <button key={platform.platform} type="button" data-tooltip={`筛选${platform.label}任务`} aria-pressed={historyPlatform === platform.platform} className={`source-item tooltip-target ${platform.platform} ${historyPlatform === platform.platform ? 'selected' : ''}`} onClick={() => {
+              setHistoryPlatform(current => current === platform.platform ? 'all' : platform.platform)
+              if (activeView !== 'history') setActiveView('queue')
+            }}>
               <span className="source-mark"><PlatformLogo platform={platform.platform} /></span>
               <span>{platform.label}</span>
               <span className={`source-state ${!platform.requiresExtractor || extractor?.available ? 'ready' : ''}`} />
@@ -853,7 +867,7 @@ function App() {
             >
               {themeIcon}
             </button>
-            <DownloadServiceStatus connection={coreConnection} extractor={extractor} retryCount={coreRetryCount} />
+            <DownloadServiceStatus connection={coreConnection} extractor={extractor} ffmpeg={ffmpeg} retryCount={coreRetryCount} onRecheck={recheckTools} />
             <GlobalUpscaleEngineStatus />
           </div>
         </header>
@@ -879,15 +893,16 @@ function App() {
                 <input
                   ref={inputElementRef}
                   value={input}
-                  onChange={(event) => setInput(event.target.value)}
-                  onKeyDown={(event) => { if (event.key === 'Enter') void handleParse() }}
+                  disabled={isEnqueuing}
+                  onChange={(event) => changeInput(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) void handleParse() }}
                   placeholder="粘贴媒体链接或分享链接"
                   aria-label="媒体链接"
                 />
               </div>
               {detectedPlatform !== null && detectedPlatform !== 'unknown' && <span className={`detected-badge ${detectedPlatform}`} data-tooltip={platformLabel[detectedPlatform]} aria-label={platformLabel[detectedPlatform]}><PlatformLogo platform={detectedPlatform} /></span>}
             </div>
-            <button className="primary-button" type="button" onClick={() => void handleParse()} disabled={isParsing} aria-busy={isParsing}>
+            <button className="primary-button" type="button" onClick={() => void handleParse()} disabled={isParsing || isEnqueuing} aria-busy={isParsing}>
               {isParsing ? <LoaderCircle className="spin" /> : <Plus />}
               <span>{isParsing ? '正在解析' : '解析链接'}</span>
               {!isParsing && <ArrowRight className="button-trailing" />}
@@ -896,7 +911,7 @@ function App() {
         </section>}
 
         {activeView === 'new' && <div className="workspace-grid">
-          <MediaPreview parsed={parsed} genericParsed={genericParsed} selectedQuality={selectedQuality} selectedStreamId={selectedStreamId} isParsing={isParsing} onSelectQuality={setSelectedQuality} onSelectStream={(id) => { setSelectedStreamId(id); const stream = genericParsed?.streams.find((item) => item.id === id); if (stream?.kind === 'video' && !stream.combined && !genericParsed?.streams.some((item) => item.kind === 'audio' && item.available)) setMode('video') }} onSelectPage={(page) => void handlePageChange(page)} />
+          <MediaPreview parsed={parsed} genericParsed={genericParsed} selectedQuality={selectedQuality} selectedStreamId={selectedStreamId} isParsing={isParsing || isEnqueuing} onSelectQuality={setSelectedQuality} onSelectStream={(id) => { if (genericParsed) selectStream(genericParsed, id) }} onSelectPage={(page) => void handleParse(page)} />
 
           <div className="right-stack">
             <section className="panel output-panel">
@@ -904,9 +919,10 @@ function App() {
                 <div className="heading-title"><div><h2>保存设置</h2></div></div>
               </div>
               <div className="mode-list">
-                {selectedGenericStream?.kind === 'image' ? <div className="mode-option selected"><span className="mode-choice"><span className="mode-radio" /><span className="mode-copy"><strong>保存图片</strong><small>保留原始图片格式；每次选择一张</small></span></span><span className="mode-check"><Check /></span></div> : modeOptions.map((option) => (
-                  <div key={option.value} className={`mode-option ${mode === option.value ? 'selected' : ''} ${genericParsed !== null && !hasGenericAudio && option.value !== 'video' ? 'unavailable' : ''}`}>
-                    <button className="mode-choice" type="button" aria-pressed={mode === option.value} disabled={genericParsed !== null && !hasGenericAudio && option.value !== 'video'} data-tooltip={genericParsed !== null && !hasGenericAudio && option.value !== 'video' ? '该资源没有可用音轨' : undefined} onClick={() => { modeTouchedRef.current = true; setMode(option.value) }}>
+                {selectedGenericStream?.kind === 'image' ? <div className="mode-option selected"><span className="mode-choice"><span className="mode-radio" /><span className="mode-copy"><strong>保存图片</strong><small>保留原始图片格式；每次选择一张</small></span></span><span className="mode-check"><Check /></span></div> : modeOptions.map((option) => {
+                  const reason = preview ? prepareDownload({ ...selection, mode: option.value }).reason : undefined
+                  return <div key={option.value} className={`mode-option ${mode === option.value ? 'selected' : ''} ${reason ? 'unavailable' : ''}`}>
+                    <button className="mode-choice" type="button" aria-pressed={mode === option.value} disabled={!!reason || isEnqueuing} data-tooltip={reason} onClick={() => { modeTouchedRef.current = true; setMode(option.value) }}>
                       <span className="mode-radio" />
                       <span className="mode-copy"><strong>{option.label}</strong>{option.detail !== '' && <small>{option.detail}</small>}</span>
                     </button>
@@ -915,23 +931,27 @@ function App() {
                     </span>}
                     <span className="mode-check">{mode === option.value && <Check />}</span>
                   </div>
-                ))}
+                })}
               </div>
-              <button className="queue-button" type="button" onClick={() => void enqueue()} disabled={!canEnqueue || isEnqueuing} aria-busy={isEnqueuing}>{isEnqueuing ? <LoaderCircle className="spin" /> : <ArrowDownToLine />}<span>{isEnqueuing ? '正在加入队列' : '加入下载队列'}</span></button>
+              {outputHint && <div className="output-hint" role="status">
+                <span>{outputHint}</span>
+                {(ffmpeg?.available === false || (genericParsed && extractor?.available === false)) && <button type="button" onClick={recheckTools}>重新检查</button>}
+              </div>}
+              <button className="queue-button" type="button" onClick={() => void enqueue()} disabled={!canEnqueue} aria-busy={isEnqueuing}>{isEnqueuing ? <LoaderCircle className="spin" /> : <ArrowDownToLine />}<span>{isEnqueuing ? '正在加入队列' : '加入队列，稍后启动'}</span></button>
             </section>
 
             <section className="panel tasks-panel">
               <div className="panel-heading compact-heading">
                 <div className="heading-title"><div><h2><span className="heading-main">最近任务</span><small className="heading-count">（{recentTasks.length}项）</small></h2></div></div>
               </div>
-              {recentTasks.length === 0 ? <div className="tasks-empty"><TaskIconTooltip label="暂无最近任务"><Clock3 /></TaskIconTooltip><span>新任务会显示在这里</span></div> : <div className="task-list" role="list">{recentTasks.map((task) => <TaskRow key={task.id} task={task} variant="compact" selected={selectedTaskId === task.id} onSelect={() => showTask(task)} onStart={beginDownload} onCancel={stopTask} onRemove={removeListedTask} removeLabel={isTerminalTask(task) ? '删除历史任务' : '删除队列任务'} />)}</div>}
+              {recentTasks.length === 0 ? <div className="tasks-empty"><TaskIconTooltip label="暂无最近任务"><Clock3 /></TaskIconTooltip><span>新任务会显示在这里</span></div> : <div className="task-list" role="list">{recentTasks.map((task) => <TaskRow key={task.id} task={task} variant="compact" selected={selectedTaskId === task.id} onSelect={setSelectedTaskId} onStart={beginDownload} onCancel={stopTask} onRemove={removeListedTask} removeLabel={isTerminalTask(task) ? '删除历史任务' : '删除队列任务'} />)}</div>}
             </section>
           </div>
         </div>}
 
         {(activeView === 'queue' || activeView === 'history') && <section className="panel task-view-panel">
           <div className="panel-heading">
-            <div className="heading-title"><div><h2><span className="heading-main">任务列表</span><small className="heading-count">（{activeView === 'history' ? historyTasks.length : queueTasks.length}项）</small></h2></div></div>
+            <div className="heading-title"><div><h2><span className="heading-main">{activeView === 'history' ? '历史记录' : '下载队列'}</span><small className="heading-count">（{activeView === 'history' ? historyTasks.length : queueTasks.length}项）</small></h2></div></div>
             <div ref={historyFilterRef} className="platform-filter" data-open={historyFilterOpen ? 'true' : 'false'}>
               <button className="platform-filter-trigger" type="button" aria-haspopup="listbox" aria-expanded={historyFilterOpen} onClick={() => setHistoryFilterOpen((open) => !open)}>
                 <span className={`platform-filter-icon ${historyPlatform === 'all' || historyPlatform === 'unknown' ? 'douyin' : historyPlatform}`} aria-hidden="true">{historyPlatform === 'all' || historyPlatform === 'unknown' ? <Globe2 className="platform-filter-globe" /> : <PlatformLogo platform={historyPlatform} />}</span>
