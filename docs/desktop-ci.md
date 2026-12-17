@@ -4,7 +4,7 @@
 
 ## 触发构建
 
-先把包含工作流和脚本的代码提交并推送到 GitHub 默认分支。然后打开仓库的 **Actions → Desktop builds → Run workflow**，选择要构建的分支并运行。
+默认分支已有工作流。把待构建提交推到目标分支后，打开仓库的 **Actions → Desktop builds → Run workflow**，选择目标分支并运行。
 
 也可以通过 GitHub CLI 手动触发：
 
@@ -13,9 +13,9 @@ gh workflow run desktop-build.yml --ref main
 gh run list --workflow desktop-build.yml
 ```
 
-自动构建只在**推送分支时，推送后的最新一条提交信息包含 `build-ci-cd`** 才运行。示例：`git commit -m "build-ci-cd: 验证桌面安装包"`，再推送该分支。该标记只检查最新提交；一次推送多个提交时，请把标记放在最后一个。普通提交的工作流记录会显示为 skipped，不分配测试或打包 runner，也不会取消进行中的正式构建；这是 GitHub Actions 原生 `push` 不支持直接按提交信息过滤的限制。需要完全不产生普通推送的工作流记录时，只能采用纯手动触发等其他机制。
+自动构建只在**推送分支时，推送后的最新一条提交信息包含 `build-ci-cd`** 才运行。示例：`git commit -m "ci(desktop): 验证桌面安装包" -m "触发 build-ci-cd 四目标构建。"`，再推送该分支。该标记只检查最新提交；一次推送多个提交时，请把标记放在最后一个。普通提交的工作流记录会显示为 skipped，不分配测试或打包 runner，也不会取消进行中的正式构建；这是 GitHub Actions 原生 `push` 不支持直接按提交信息过滤的限制。需要完全不产生普通推送的工作流记录时，只能采用纯手动触发等其他机制。
 
-推送 `v*` 标签会自动构建并在四目标构建和安装后烟测全部通过后创建 Draft Release。版本标签必须与根目录 `package.json`、`apps/desktop/src-tauri/tauri.conf.json` 和 `apps/desktop/src-tauri/Cargo.toml` 的版本一致。例如，三个文件都是 `0.1.0` 时使用 `v0.1.0`。
+推送 `v*` 标签会自动构建并在四目标构建和安装后烟测全部通过后创建 Draft Release。版本标签必须与根目录 `package.json`、`apps/server/package.json`、`apps/desktop/src-tauri/tauri.conf.json` 和 `apps/desktop/src-tauri/Cargo.toml` 的版本一致。例如，四个文件都是 `0.1.1` 时使用 `v0.1.1`。
 
 分支构建只上传 Actions artifacts；标签构建额外创建 Draft Release，审核后再公开发布。无需配置个人访问令牌或额外 Secrets；发布作业使用 `GITHUB_TOKEN` 的 `contents: write` 和 `actions: read` 权限。
 
@@ -52,17 +52,17 @@ gh workflow run publish-existing-build.yml --ref main \
 
 ## 构建过程
 
-1. 在 Linux 上执行全工作区类型检查和测试，并检查版本号。
+1. 在 Linux 上核对版本、运行全工作区类型检查和测试。下载回归需要 FFmpeg 和 ffprobe，缺失时由工作流安装。
 2. 各 runner 安装固定版本的 Node.js 和 pnpm，使用 lockfile 安装依赖。
 3. 下载 `scripts/ci-media-tools.json` 中固定版本、SHA-256 的 yt-dlp、许可证，以及 FFmpeg/LAME 源码。
 4. 使用 `scripts/build-release-ffmpeg.sh` 在当前系统编译精简 FFmpeg，保留视频/音频封装和 MP3 导出能力；不启用 GPL/nonfree 组件。
-5. 准备随包 Node 服务、前端和媒体工具，再通过隔离目录中的实际服务启动与 API 请求检查资源是否完整。 pnpm 10 部署服务端依赖时显式使用 `deploy --legacy`，避免默认的 injected workspace packages 检查阻止独立 core 构建。
-6. Tauri 构建原生安装包；Windows runner 静默安装 NSIS，Linux runner 安装 deb 并以 AppImage 的 extract-and-run 模式启动。烟测真实 GUI 应用能拉起本地 core，核对独立数据目录、随包 Node 与受保护的 loopback API（FFmpeg/yt-dlp 在安装前的隔离运行时步骤验证）；烟测结束由测试程序强制回收进程，不能替代应用正常退出生命周期验收；失败则本次构建失败。
+5. 通过 `pnpm deploy` 准备随包 Node 服务、前端和媒体工具，在隔离目录启动服务并验证 API。桌面部署跳过 CUDA 和 TensorRT。仅 Apple Silicon 保留图片修补所需的 ONNX Runtime，并验证原生模块可加载。其他目标确认不含该模块、超分与修补能力均为不可用。打包前检查核心体积（默认上限 260 MiB），拒绝暂存的 LaMa 测试模型。
+6. Tauri 构建原生安装包。macOS 从 DMG 复制应用，Windows 静默安装 NSIS，Linux 安装 deb 并另以 extract-and-run 模式启动 AppImage。每个应用都须启动本地服务，核对核心版本、独立数据目录、随包 Node 与本地 API 认证。烟测结束时测试程序回收进程，应用正常退出仍需另行验收。
 7. 上传安装包、校验和与工具源码。
 
 媒体工具缓存按 runner、架构及准备脚本内容隔离。命中缓存后仍会校验输入哈希、实际工具版本和运行时；修改工具版本或构建脚本会自动更换缓存。首次运行需要从源码编译 FFmpeg，通常会明显慢于缓存命中的后续运行，实际耗时取决于 runner 和下载速度。
 
-现有本地 `pnpm run build:desktop:release` 保持可用；本地 `.release-tools` 不会被提交，CI 会自行生成对应目录。
+CI 在干净检出中生成工具输入，直接按矩阵执行 Tauri 打包。它不会运行根目录的 `build:desktop` 或 `build:desktop:release`，也不准备本机忽略的超分资源或 LaMa 测试模型。基础安装包烟测无法证明超分功能可以发行。后续若让 CI 包含超分，必须同步接入资源审查、签名和包内离线验证。
 
 ## 更新工具版本
 
