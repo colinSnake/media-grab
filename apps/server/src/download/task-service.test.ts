@@ -51,6 +51,35 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 }
 
 describe('TaskService task identity', () => {
+  it('queues a preview without extraction and refuses to download a vanished format', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'mg-preview-'))
+    const input = 'https://www.douyin.com/video/12345'
+    const metadata = { id: 'a', kind: 'video', combined: true, label: '720P', available: true }
+    const parse = vi.fn()
+    const fetchImpl = vi.fn()
+    const streamsForDownload = vi.fn(async () => [{ ...metadata, id: 'b', label: '480P' }])
+    const media = { parse, streamsForDownload, recentSelection: () => ({
+      platform: 'douyin', input, id: '12345', title: 'preview', streams: [metadata],
+    }) }
+    const service = new TaskService({
+      repo: new FakeTaskRepository() as never, platforms: {} as never, media: media as never,
+      dataDir: root, config: { get: () => ({ savePath: root, downloadPoolSize: 1 }) } as never, fetchImpl,
+    })
+    try {
+      const { task } = await service.create({ start: false, platform: 'douyin', input, mode: 'video', title: '', streamId: 'a' })
+      expect(task.qualityLabel).toBe('720P')
+      expect(parse).not.toHaveBeenCalled()
+      expect(streamsForDownload).not.toHaveBeenCalled()
+      service.start(task.id)
+      await waitFor(() => service.get(task.id)?.status === 'fail')
+      expect(streamsForDownload).toHaveBeenCalledOnce()
+      expect(service.get(task.id)?.error).toContain('重新解析')
+      expect(fetchImpl).not.toHaveBeenCalled()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('records transfer statistics only after an explicit start and clears them on retry', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'mediagrab-download-stats-'))
     const repo = new FakeTaskRepository()

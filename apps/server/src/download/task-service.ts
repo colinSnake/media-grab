@@ -11,6 +11,7 @@ import type {
   DownloadMode,
   TaskSnapshot,
   MediaStream,
+  PublicMediaParseResult,
   WsMessage,
 } from '@mediagrab/shared'
 import { isCancellable, isTerminal, parseMediaInput, taskDedupeKey } from '@mediagrab/shared'
@@ -61,7 +62,9 @@ function imageExtension(stream: MediaStream): string {
   return ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/avif': 'avif' } as Record<string, string>)[stream.mimeType ?? ''] ?? 'jpg'
 }
 
-function mediaStreamLabel(stream: MediaStream): string {
+type SelectableStream = PublicMediaParseResult['streams'][number]
+
+function mediaStreamLabel(stream: SelectableStream): string {
   if (stream.label !== '') return stream.label
   if (stream.width !== undefined && stream.height !== undefined) return `${stream.width}×${stream.height}`
   return stream.codecs || stream.mimeType || (stream.kind === 'audio' ? '音频资源' : stream.kind === 'image' ? '图片资源' : '视频资源')
@@ -84,10 +87,10 @@ function completeRangeSize(response: Response): number | undefined {
 }
 
 /** Re-resolve expiring URLs, but never silently replace the selected format. */
-function selectPrimaryStream(task: TaskSnapshot, streams: MediaStream[], creating = false): MediaStream | undefined {
+function selectPrimaryStream<T extends SelectableStream>(task: TaskSnapshot, streams: T[], creating = false): T | undefined {
   const available = streams.filter((stream) => stream.available)
   const videos = available.filter((stream) => stream.kind === 'video')
-  const carriesAudio = (stream: MediaStream) => stream.combined || task.platform === 'xiaohongshu'
+  const carriesAudio = (stream: SelectableStream) => stream.combined || task.platform === 'xiaohongshu'
   const videoMode = task.mode === 'video' || task.mode === 'video+audio'
   if (videoMode && task.platform === 'bilibili' && task.qn !== undefined) {
     const match = videos.find((stream) => stream.id === `video:${task.qn}` || stream.id === String(task.qn))
@@ -215,12 +218,13 @@ export class TaskService {
       task.sourceId = task.bvid
     } else if (task.platform !== 'bilibili') {
       if (task.input === '') throw new ApiError('INVALID_TASK', '任务缺少媒体链接', 'invalid', 400)
-      const parsed = await this.#media.parse(task.input)
+      // Creation needs metadata only. Start and retry still fetch live streams.
+      const parsed = this.#media.recentSelection?.(task.input) ?? await this.#media.parse(task.input)
       if (parsed.platform !== task.platform) throw new ApiError('INVALID_TASK', '解析结果与任务来源不一致', 'invalid', 400)
       task.sourceId = parsed.id
       task.title = task.title || parsed.title
       task.input = parsed.input
-      const selected = selectPrimaryStream(task, parsed.streams, true)
+      const selected = selectPrimaryStream<SelectableStream>(task, parsed.streams, true)
       if (!selected && task.streamId !== undefined) throw unavailableSelection(task)
       task.streamId = selected?.id
       if (selected) task.qualityLabel = mediaStreamLabel(selected)

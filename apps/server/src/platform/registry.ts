@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
 import {
   type MediaParseResult,
+  type PublicMediaParseResult,
   type MediaStream,
   parseMediaInput,
   platformCatalog,
@@ -133,7 +135,13 @@ class BilibiliMediaAdapter implements MediaAdapter {
   }
 }
 
+type Selection = Pick<PublicMediaParseResult, 'input' | 'id' | 'title' | 'platform' | 'streams'>
+type Preview = { scope: string; expires: number; selection: Selection }
+
 export class MediaRegistry {
+  // At most one short-lived selection per extractor. No CDN links or request headers.
+  #previews = new Map<ExtractorPlatform, Preview>()
+  #latest = new Map<ExtractorPlatform, symbol>()
   #adapters = new Map<Exclude<Platform, 'unknown'>, MediaAdapter>()
   #bili: BiliClient
   #config: ConfigStore
@@ -158,6 +166,10 @@ export class MediaRegistry {
   }
 
   register(adapter: MediaAdapter): void {
+    if (adapter.platform !== 'bilibili') {
+      this.#previews.delete(adapter.platform)
+      this.#latest.delete(adapter.platform)
+    }
     this.#adapters.set(adapter.platform, adapter)
   }
 
@@ -186,6 +198,26 @@ export class MediaRegistry {
     return promise
   }
 
+  private scope(platform: ExtractorPlatform): string {
+    const path = this.#config.get().ytDlpPath
+    const cookie = this.#cookieProviders[platform]?.()
+    return createHash('sha256').update(JSON.stringify([path, cookie])).digest('hex')
+  }
+
+  recentSelection(input: string): Selection | undefined {
+    const detected = parseMediaInput(input)
+    if (!detected.ok) return
+    const { platform, raw } = detected.value
+    if (platform === 'unknown' || platform === 'bilibili') return
+    const preview = this.#previews.get(platform)
+    if (!preview) return
+    if (Date.now() >= preview.expires || preview.scope !== this.scope(platform)) {
+      this.#previews.delete(platform)
+      return
+    }
+    if (preview.selection.input === raw) return preview.selection
+  }
+
   async parse(input: string): Promise<MediaParseResult> {
     const detected = parseMediaInput(input)
     if (!detected.ok) throw new ApiError('INVALID_INPUT', detected.reason, 'invalid', 400)
@@ -199,7 +231,19 @@ export class MediaRegistry {
       ytdlp.setExecutable(this.#config.get().ytDlpPath)
       ytdlp.setCookieProvider(this.#cookieProviders[ytdlp.platform] ?? (() => undefined))
     }
-    return adapter.parse(detected.value.raw)
+    const platform = detected.value.platform
+    if (platform === 'bilibili') return adapter.parse(detected.value.raw)
+    this.#previews.delete(platform)
+    const request = Symbol()
+    this.#latest.set(platform, request)
+    const scope = this.scope(platform)
+    const result = await adapter.parse(detected.value.raw)
+    if (result.platform === platform && this.#latest.get(platform) === request && scope === this.scope(platform)) {
+      const { input, id, title } = result
+      const streams = result.streams.map(({ url, backupUrls, httpHeaders, ...metadata }) => metadata)
+      this.#previews.set(platform, { scope, expires: Date.now() + 60_000, selection: { platform, input, id, title, streams } })
+    }
+    return result
   }
 
   async streamsForDownload(options: { platform: Exclude<Platform, 'unknown'>; input: string; bvid?: string; cid?: number; signal?: AbortSignal }): Promise<MediaStream[]> {
