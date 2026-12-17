@@ -130,6 +130,14 @@ jobs:
       - run: pnpm verify:desktop-runtime
       - name: Reject local test inpainting model before packaging
         run: node scripts/verify-no-test-inpainting-model.mjs
+      - name: Run Apple Silicon tests skipped by the Linux runner
+        if: matrix.target == 'darwin-arm64'
+        run: |
+          pnpm --filter @mediagrab/server exec vitest run src/upscale/tools.test.ts
+          node --test scripts/upscale-build.test.mjs
+      - name: Test desktop shell and core handshake
+        if: matrix.target == 'darwin-arm64'
+        run: cargo test --locked --lib --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: Build native installers
         run: pnpm --filter @mediagrab/desktop exec tauri build --bundles ${{ matrix.bundles }}
       - name: Remove hidden macOS volume icon file
