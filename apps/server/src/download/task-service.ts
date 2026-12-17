@@ -382,10 +382,10 @@ export class TaskService {
       if (video !== undefined) {
         task = this.save(task, { phase: 'video' })
         videoPath = path.join(workDir, 'video.part')
-        await this.downloadStream(video, videoPath, task, controller, 'video')
+        await this.downloadStream(video, videoPath, task, controller, 'video', audio !== undefined)
       }
       if (audio !== undefined) {
-        task = this.save(this.#repo.get(id) ?? task, { phase: 'audio' })
+        task = this.save(this.#repo.get(id) ?? task, { phase: 'audio', speedBps: 0 })
         audioPath = path.join(workDir, 'audio.part')
         await this.downloadStream(audio, audioPath, task, controller, 'audio')
       }
@@ -402,7 +402,7 @@ export class TaskService {
       const ext = image ? imageExtension({ ...image, mimeType: imageMime }) : extFor(task.mode, task.audioContainer)
       const imageSuffix = image ? `-${safeName(task.sourceId).slice(0, 32)}-${safeName(image.id)}` : ''
       const fileName = `${safeName(task.title)}${imageSuffix}.${ext}`
-      task = this.save(this.#repo.get(id) ?? task, { phase: image ? 'done' : 'merge' })
+      task = this.save(this.#repo.get(id) ?? task, { status: 'merging', phase: 'merge', speedBps: 0 })
       if (selectedStream === undefined) throw new ApiError('OUTPUT_MISSING', '下载结果不存在', 'fatal', 500)
 
       const pending: PendingOutput[] = []
@@ -505,6 +505,7 @@ export class TaskService {
     task: TaskSnapshot,
     controller: AbortController,
     phase: 'video' | 'audio' | 'image',
+    hasNextStream = false,
   ): Promise<string> {
     const formatHeaders = 'httpHeaders' in stream ? stream.httpHeaders ?? {} : {}
     const headers = new Headers({ 'User-Agent': DEFAULT_USER_AGENT })
@@ -538,8 +539,10 @@ export class TaskService {
     }
     const total = Number(response.headers.get('content-length') ?? 0)
     const beforePhase = this.#repo.get(task.id)
-    const phaseBaseBytes = beforePhase?.totalBytes ?? 0
     const phaseBaseDownloaded = beforePhase?.downloadedBytes ?? 0
+    // Only the last response can establish the overall transfer size. Earlier
+    // streams have finished by then, even when they had no Content-Length.
+    const totalBytes = !hasNextStream && Number.isSafeInteger(total) && total > 0 ? phaseBaseDownloaded + total : 0
     const phaseBaseDurationMs = beforePhase?.transferDurationMs ?? 0
     const file = createWriteStream(target)
     const reader = response.body.getReader()
@@ -554,7 +557,6 @@ export class TaskService {
         const current = this.#repo.get(task.id)
         if (current !== null) {
           const elapsedMs = Math.max(1, Date.now() - started)
-          const totalBytes = total > 0 && (phaseBaseBytes > 0 || phaseBaseDownloaded === 0) ? phaseBaseBytes + total : 0
           this.save(current, {
             totalBytes,
             downloadedBytes: current.downloadedBytes + next.value.byteLength,

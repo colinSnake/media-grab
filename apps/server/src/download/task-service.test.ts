@@ -562,6 +562,8 @@ describe('TaskService task identity', () => {
       }) as typeof fetch,
     })
 
+    const snapshots: TaskSnapshot[] = []
+    taskService.subscribe(event => { if (event.type === 'task-update') snapshots.push(event.task) })
     try {
       const result = await taskService.create({ platform: 'douyin', input: media.input, mode: 'video+audio', audioContainer: 'm4a', title: media.title })
       await waitFor(() => {
@@ -569,6 +571,9 @@ describe('TaskService task identity', () => {
         return status === 'success' || status === 'fail'
       })
       expect(taskService.get(result.task.id)).toMatchObject({ totalBytes: 8, downloadedBytes: 8 })
+      expect(snapshots.filter(task => task.phase === 'video').map(task => task.totalBytes)).toEqual([0, 0])
+      expect(snapshots.find(task => task.phase === 'audio')).toMatchObject({ downloadedBytes: 5, totalBytes: 0, speedBps: 0 })
+      expect(snapshots.find(task => task.phase === 'merge')).toMatchObject({ status: 'merging', totalBytes: 8, speedBps: 0 })
     } finally {
       await rm(root, { recursive: true, force: true })
     }
