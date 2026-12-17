@@ -158,6 +158,9 @@ try {
     throw new Error(`Packaged desktop did not start its local core: ${exit?.message ?? 'timeout'}\n${stderr}\n${diagnostics.join('\n')}`)
   }
   assert.equal(health.ok, true)
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(health.version, manifest.version, 'Installed core version differs from the checkout')
+  console.log(`Verified installed core version ${health.version}`)
   assert.equal(health.web.built, true)
   assert.equal(health.bili.db.ok, true)
   assert.equal(health.listen.host, '127.0.0.1')

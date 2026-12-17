@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import {
   defaultAppConfig,
@@ -289,6 +290,7 @@ describe('免登相关的只读接口', () => {
     expect(parsed.success, JSON.stringify(parsed.success ? {} : parsed.error.issues)).toBe(true)
     const body = parsed.success ? parsed.data : undefined
     expect(body?.ok).toBe(true)
+    expect(body?.version).toBe(JSON.parse(readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8')).version)
     expect(body?.session.anonymous).toBe(true)
     expect(body?.bili.db).toMatchObject({ path: ':memory:', ok: true })
     expect(body?.bili.device.present).toBe(true)

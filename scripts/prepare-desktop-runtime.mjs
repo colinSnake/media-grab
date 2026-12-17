@@ -1,4 +1,4 @@
-import { chmod, cp, mkdir, mkdtemp, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { pruneDuplicateOnnxLibrary } from './onnx-runtime-layout.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const { version } = JSON.parse(await readFile(path.join(root, 'apps/server/package.json'), 'utf8'))
 const runtimeDir = path.join(root, 'apps', 'desktop', 'src-tauri', 'resources', 'core')
 const temporaryRoot = process.platform === 'win32' ? path.join(root, '.tmp') : os.tmpdir()
 await mkdir(temporaryRoot, { recursive: true })
@@ -164,7 +165,7 @@ try {
 
   await writeFile(
     path.join(runtimeDir, 'package.json'),
-    `${JSON.stringify({ name: 'mediagrab-core-runtime', private: true, type: 'module' }, null, 2)}\n`,
+    `${JSON.stringify({ name: 'mediagrab-core-runtime', version, private: true, type: 'module' }, null, 2)}\n`,
   )
 
   await writeFile(

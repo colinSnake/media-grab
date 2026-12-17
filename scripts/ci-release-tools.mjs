@@ -97,11 +97,12 @@ async function finalizeInputs() {
 
 async function checkVersion() {
   const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
+  const server = JSON.parse(await readFile(path.join(root, 'apps/server/package.json'), 'utf8'))
   const desktop = JSON.parse(await readFile(path.join(root, 'apps/desktop/src-tauri/tauri.conf.json'), 'utf8'))
   const cargo = await readFile(path.join(root, 'apps/desktop/src-tauri/Cargo.toml'), 'utf8')
   const cargoVersion = cargo.match(/^version\s*=\s*"([^"]+)"/m)?.[1]
-  if (desktop.version !== manifest.version || cargoVersion !== manifest.version) {
-    throw new Error('package.json, tauri.conf.json and Cargo.toml versions must match')
+  if (server.version !== manifest.version || desktop.version !== manifest.version || cargoVersion !== manifest.version) {
+    throw new Error('Root and server package.json, tauri.conf.json and Cargo.toml versions must match')
   }
   if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== `v${manifest.version}`) {
     throw new Error(`Release tag must be v${manifest.version}, got ${process.env.GITHUB_REF_NAME}`)
