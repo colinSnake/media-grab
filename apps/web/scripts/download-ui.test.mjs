@@ -9,7 +9,7 @@ let vite, prepareDownload, TaskRow
 before(async () => {
   vite = await createServer({
     root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, appType: 'custom', logLevel: 'error',
-    optimizeDeps: { noDiscovery: true }, esbuild: { jsx: 'automatic' }, server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true }, esbuild: { jsx: 'automatic' }, server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   })
   ;({ prepareDownload } = await vite.ssrLoadModule('/src/lib/download-selection.ts'))
   ;({ TaskRow } = await vite.ssrLoadModule('/src/components/TaskRow.tsx'))

@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 let vite, UpscaleEngineProvider, GlobalUpscaleEngineStatus, UpscaleTaskCard, UpscalePage, UpscaleEngineStatus, DownloadServiceStatus, UpscaleProbeLoader, installDesktopContextMenuGuard
 before(async () => {
   // Load actual TS/TSX with the project's existing Vite; no browser, ports, or user tasks.
-  vite = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true, include: [] }, esbuild: { jsx: 'automatic' }, server: { middlewareMode: true, hmr: false, watch: null } })
+  vite = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true, include: [] }, esbuild: { jsx: 'automatic' }, server: { middlewareMode: true, hmr: false, ws: false, watch: null } })
   ;({ UpscaleEngineProvider, GlobalUpscaleEngineStatus } = await vite.ssrLoadModule('/src/components/UpscaleEngineProvider.tsx'))
   ;({ UpscalePage } = await vite.ssrLoadModule('/src/components/UpscalePage.tsx'))
   ;({ UpscaleEngineStatus } = await vite.ssrLoadModule('/src/components/UpscaleEngineStatus.tsx'))
