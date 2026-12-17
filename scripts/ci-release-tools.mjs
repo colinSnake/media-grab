@@ -14,6 +14,7 @@ const inputDirectory = process.env.MEDIA_GRAB_RELEASE_INPUTS_DIR
   ? path.resolve(process.env.MEDIA_GRAB_RELEASE_INPUTS_DIR)
   : path.join(root, '.release-tools', target)
 const suffix = process.platform === 'win32' ? '.exe' : ''
+const ytDlpInput = tools.ytDlp.assets[target]?.name.endsWith('.zip') ? 'yt-dlp.zip' : `yt-dlp${suffix}`
 const execFileAsync = promisify(execFile)
 
 async function sha256(file) {
@@ -59,11 +60,11 @@ async function downloadInputs() {
   await Promise.all([
     download(tools.ffmpeg.url, path.join(inputDirectory, 'sources/ffmpeg.tar.xz'), tools.ffmpeg.sha256),
     download(tools.lame.url, path.join(inputDirectory, 'sources/lame.tar.gz'), tools.lame.sha256),
-    download(`https://github.com/yt-dlp/yt-dlp/releases/download/${tools.ytDlp.version}/${asset.name}`, path.join(inputDirectory, `yt-dlp${suffix}`), asset.sha256),
+    download(`https://github.com/yt-dlp/yt-dlp/releases/download/${tools.ytDlp.version}/${asset.name}`, path.join(inputDirectory, ytDlpInput), asset.sha256),
     download(`${sourceUrl}/LICENSE`, path.join(inputDirectory, 'yt-dlp-license.txt'), tools.ytDlp.licenseSha256),
     download(`${sourceUrl}/THIRD_PARTY_LICENSES.txt`, path.join(inputDirectory, 'yt-dlp-THIRD_PARTY_LICENSES.txt'), tools.ytDlp.noticesSha256),
   ])
-  if (process.platform !== 'win32') await chmod(path.join(inputDirectory, `yt-dlp${suffix}`), 0o755)
+  if (process.platform === 'linux') await chmod(path.join(inputDirectory, ytDlpInput), 0o755)
   await mkdir(path.join(inputDirectory, 'build-records'), { recursive: true })
   await copyFile(path.join(root, 'scripts/ci-media-tools.json'), path.join(inputDirectory, 'build-records/source-inputs.json'))
 }
@@ -71,7 +72,7 @@ async function downloadInputs() {
 async function finalizeInputs() {
   assertTarget()
   for (const [file, expectedHash] of [
-    [`yt-dlp${suffix}`, tools.ytDlp.assets[target].sha256],
+    [ytDlpInput, tools.ytDlp.assets[target].sha256],
     ['yt-dlp-license.txt', tools.ytDlp.licenseSha256],
     ['yt-dlp-THIRD_PARTY_LICENSES.txt', tools.ytDlp.noticesSha256],
     ['sources/ffmpeg.tar.xz', tools.ffmpeg.sha256],
@@ -80,7 +81,7 @@ async function finalizeInputs() {
     if (await sha256(path.join(inputDirectory, file)) !== expectedHash) throw new Error(`Invalid cached input: ${file}`)
   }
   const inputs = {
-    YT_DLP_BIN: `yt-dlp${suffix}`,
+    YT_DLP_BIN: ytDlpInput,
     YT_DLP_VERSION: tools.ytDlp.version,
     YT_DLP_SHA256: tools.ytDlp.assets[target].sha256,
     YT_DLP_LICENSE_FILE: 'yt-dlp-license.txt',

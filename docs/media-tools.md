@@ -46,6 +46,7 @@ in a release bundle.
 apps/desktop/src-tauri/resources/media-tools/
 ├── darwin-arm64/
 │   ├── ffmpeg
+│   ├── _internal/  (macOS directory build)
 │   └── yt-dlp
 ├── win32-x64/
 │   ├── ffmpeg.exe
@@ -75,14 +76,19 @@ names and sets executable bits on Unix systems.
 
 ## yt-dlp policy
 
-Use the official standalone release for the target platform, pin the release
-version and SHA-256 in the release workflow, and ship matching third-party
-notices. `pnpm prepare:release-tools` requires fixed `YT_DLP_VERSION`,
-`YT_DLP_URL`, and `YT_DLP_SHA256` values. URLs must point to the final executable,
-not a zip or tar archive. For local release preparation, set `YT_DLP_BIN` to an
-already downloaded executable and provide the same version/hash variables.
-Do not call yt-dlp's self-updater from
-the installed application; update it together with a signed MediaGrab release.
+Pin the upstream release and its SHA-256 in `scripts/ci-media-tools.json`.
+The macOS CI builds use `yt-dlp_macos.zip`. The staging script verifies the
+archive before extracting the executable and its adjacent `_internal` tree.
+The manifest records the archive, executable and library tree digests. Keep
+the libraries with the executable. If a previous installation has different
+libraries, stage into a fresh output directory. A cold launch can still
+take tens of seconds. Subsequent launches reuse the same library files.
+
+For local releases set `YT_DLP_VERSION`, `YT_DLP_SHA256` and either
+`YT_DLP_BIN` or `YT_DLP_URL`. The macOS directory build takes the pinned
+`.zip` as input. Windows, Linux and earlier local Mac builds use the single
+executable. Include matching third-party notices in every build. Update the
+tool through the release workflow. Keep the app's self-updater disabled.
 
 Build separate macOS arm64 and x64 packages. A universal package would need to
 ship two Node runtimes and two FFmpeg binaries, increasing resource size

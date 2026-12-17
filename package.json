@@ -31,7 +31,7 @@
     "build:desktop": "node scripts/stage-test-inpainting-model.mjs && pnpm prepare:desktop-runtime && node scripts/verify-upscale-tools.mjs && pnpm verify:desktop-runtime && pnpm --filter @mediagrab/desktop exec tauri build --bundles app && node scripts/create-macos-dmg.mjs && node scripts/finalize-macos-dmg.mjs apps/desktop/src-tauri/target/release/bundle/dmg/MediaGrab_0.1.1_aarch64_upscale-test.dmg",
     "build:desktop:release": "node scripts/verify-no-test-inpainting-model.mjs && pnpm prepare:desktop-runtime && pnpm prepare:release-tools && node scripts/verify-upscale-tools.mjs --required --require-signatures && pnpm verify:desktop-runtime && pnpm --filter @mediagrab/desktop build && node scripts/finalize-macos-dmg.mjs",
     "typecheck": "pnpm build:shared && pnpm -r typecheck",
-    "test": "pnpm -r test && node --test scripts/upscale-build.test.mjs scripts/upscale-dev.test.mjs",
+    "test": "pnpm -r test && node --test scripts/yt-dlp-layout.test.mjs scripts/upscale-build.test.mjs scripts/upscale-dev.test.mjs",
     "probe:m1": "pnpm --filter @mediagrab/server probe:m1",
     "build:upscale-ffmpeg": "node scripts/build-upscale-ffmpeg.mjs",
     "prepare:upscale-tools": "node scripts/prepare-upscale-tools.mjs",

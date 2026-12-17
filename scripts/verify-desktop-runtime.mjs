@@ -1,3 +1,4 @@
+import { verifyRuntime } from './yt-dlp-layout.mjs'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
@@ -142,12 +143,6 @@ if (toolsBytes > toolsLimit) {
   throw new Error(`媒体工具体积 ${(toolsBytes / 1024 / 1024).toFixed(1)} MiB 超过上限 ${(toolsLimit / 1024 / 1024).toFixed(0)} MiB`)
 }
 
-const [ffmpeg, ytdlp] = await Promise.all([
-  execFileAsync(path.join(toolsDir, `ffmpeg${toolSuffix}`), ['-version'], { timeout: 60_000 }),
-  execFileAsync(path.join(toolsDir, `yt-dlp${toolSuffix}`), ['--version'], { timeout: 60_000 }),
-])
-if (!/^ffmpeg version\s/i.test(ffmpeg.stdout)) throw new Error('内置 FFmpeg 没有返回可识别的版本信息。')
-if (!/^\d+\.\d+(?:\.\d+)?(?:$|\s)/.test(ytdlp.stdout.trim())) throw new Error('内置 yt-dlp 没有返回可识别的版本信息。')
 const manifest = JSON.parse(await readFile(path.join(toolsDir, 'tools-manifest.json'), 'utf8'))
 if (manifest.target !== `${process.platform}-${process.arch}`) throw new Error('工具 manifest 的目标平台与当前构建不一致。')
 for (const [name, expectedHash] of [
@@ -158,6 +153,13 @@ for (const [name, expectedHash] of [
   const actualHash = createHash('sha256').update(await readFile(path.join(toolsDir, name))).digest('hex')
   if (actualHash !== expectedHash) throw new Error(`${name} 与工具 manifest 中的 SHA-256 不匹配。`)
 }
+await verifyRuntime(toolsDir, manifest.ytDlp)
+const [ffmpeg, ytdlp] = await Promise.all([
+  execFileAsync(path.join(toolsDir, `ffmpeg${toolSuffix}`), ['-version'], { timeout: 60_000 }),
+  execFileAsync(path.join(toolsDir, `yt-dlp${toolSuffix}`), ['--version'], { timeout: 60_000 }),
+])
+if (!/^ffmpeg version\s/i.test(ffmpeg.stdout)) throw new Error('内置 FFmpeg 没有返回可识别的版本信息。')
+if (!/^\d+\.\d+(?:\.\d+)?(?:$|\s)/.test(ytdlp.stdout.trim())) throw new Error('内置 yt-dlp 没有返回可识别的版本信息。')
 if (!manifest.ffmpeg?.version || !ffmpeg.stdout.includes(`ffmpeg version ${manifest.ffmpeg.version}`)) {
   throw new Error('FFmpeg 实际版本与工具 manifest 不一致。')
 }
