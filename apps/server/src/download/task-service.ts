@@ -72,6 +72,17 @@ function unavailableSelection(task: TaskSnapshot): ApiError {
   return new ApiError('SELECTED_STREAM_UNAVAILABLE', `所选${resource}已变化，请重新解析并创建任务`, 'invalid', 409)
 }
 
+// A range response is only a complete file if it starts at zero and ends at EOF.
+function completeRangeSize(response: Response): number | undefined {
+  const range = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '')
+  if (!range) return undefined
+  const size = Number(range[2])
+  const length = response.headers.get('content-length')
+  if (!Number.isSafeInteger(size) || size <= 0 || Number(range[1]) !== size - 1) return undefined
+  if (length !== null && Number(length) !== size) return undefined
+  return size
+}
+
 /** Re-resolve expiring URLs, but never silently replace the selected format. */
 function selectPrimaryStream(task: TaskSnapshot, streams: MediaStream[], creating = false): MediaStream | undefined {
   const available = streams.filter((stream) => stream.available)
@@ -511,13 +522,24 @@ export class TaskService {
     const headers = new Headers({ 'User-Agent': DEFAULT_USER_AGENT })
     for (const [name, value] of Object.entries(formatHeaders)) headers.set(name, value)
     if (!headers.has('referer')) headers.set('Referer', task.input)
+    // Some Bilibili DASH CDNs require an explicit byte range, including on the first request.
+    if (task.platform === 'bilibili') headers.set('Range', 'bytes=0-')
     const urls = [...new Set([stream.url, ...stream.backupUrls])]
     let response: Response | undefined
+    let rangeSize: number | undefined
     let lastError: unknown
     for (const url of urls) {
       try {
         const candidate = await this.#fetch(url, { headers, signal: controller.signal })
         if (candidate.ok && candidate.body !== null) {
+          if (candidate.status === 206) {
+            rangeSize = completeRangeSize(candidate)
+            if (rangeSize === undefined) {
+              await candidate.body.cancel().catch(() => {})
+              lastError = new Error('媒体服务器只返回了部分文件')
+              continue
+            }
+          }
           response = candidate
           break
         }
@@ -537,7 +559,7 @@ export class TaskService {
       await response.body.cancel().catch(() => {})
       throw new ApiError('INVALID_IMAGE_RESPONSE', '图片资源返回了非图片内容', 'network', 502)
     }
-    const total = Number(response.headers.get('content-length') ?? 0)
+    const total = rangeSize ?? Number(response.headers.get('content-length') ?? 0)
     const beforePhase = this.#repo.get(task.id)
     const phaseBaseDownloaded = beforePhase?.downloadedBytes ?? 0
     // Only the last response can establish the overall transfer size. Earlier
@@ -570,6 +592,9 @@ export class TaskService {
       file.end()
       await once(file, 'close').catch(() => {})
       reader.releaseLock()
+    }
+    if (rangeSize !== undefined && downloaded !== rangeSize) {
+      throw new ApiError('STREAM_INCOMPLETE', '媒体数据不完整，请重试', 'network', 502)
     }
     return contentType
   }

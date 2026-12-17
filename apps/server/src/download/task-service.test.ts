@@ -696,6 +696,46 @@ describe('TaskService task identity', () => {
     }
   })
 
+  it.each([
+    ['bytes 0-2/3', 'abc', 'success'],
+    ['bytes 0-1/3', 'ab', 'fail'],
+    ['bytes 1-2/3', 'bc', 'fail'],
+    ['bytes 0-2/3', 'ab', 'fail'],
+    ['bytes 0-2/*', 'abc', 'fail'],
+    ['', 'abc', 'fail'],
+  ])('requests the complete Bilibili stream and validates 206 %s (%s)', async (range, data, status) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'mediaGrab-range-'))
+    const requests: Headers[] = []
+    const stream = { id: 'video:32', kind: 'video', available: true, url: 'https://example.com/main', backupUrls: ['https://example.com/alt'] }
+    const downloads = new TaskService({
+      repo: new FakeTaskRepository() as never, platforms: {} as never, dataDir: root,
+      media: { streamsForDownload: async () => [stream] } as never,
+      config: { get: () => ({ savePath: root, downloadPoolSize: 1 }) } as never,
+      fetchImpl: async (_, init) => {
+        const headers = new Headers(init?.headers)
+        requests.push(headers)
+        if (requests.length === 1) return new Response(null, { status: 403 })
+        if (headers.get('range') !== 'bytes=0-') return new Response(null, { status: 567 })
+        return new Response(new TextEncoder().encode(data), { status: 206, headers: { 'content-range': range } })
+      },
+    })
+    try {
+      const { task } = await downloads.create({ bvid: 'BV1GJ411x7h7', cid: 1, mode: 'video', qn: 32, title: 'clip' })
+      await waitFor(() => ['success', 'fail'].includes(downloads.get(task.id)?.status ?? ''))
+      expect(requests.map(h => h.get('range'))).toEqual(['bytes=0-', 'bytes=0-'])
+      expect(downloads.get(task.id)?.status).toBe(status)
+      const file = path.join(root, 'clip.mp4')
+      if (status === 'success') {
+        expect(await readFile(file, 'utf8')).toBe(data)
+        expect(downloads.get(task.id)).toMatchObject({ downloadedBytes: 3, totalBytes: 3 })
+      } else {
+        await expect(access(file)).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('falls back to an alternate stream URL when the primary URL fails', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'mediaGrab-fallback-'))
     const repo = new FakeTaskRepository()
