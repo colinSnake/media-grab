@@ -169,10 +169,10 @@ export class MediaRegistry {
     return { ready: true, reason: '' }
   }
 
-  extractorStatus(): ReturnType<typeof checkYtDlp> {
+  extractorStatus(refresh = false): ReturnType<typeof checkYtDlp> {
     const candidate = this.#config.get().ytDlpPath.trim()
     const now = Date.now()
-    if (this.#extractorStatusCache?.candidate === candidate && now - this.#extractorStatusCache.checkedAt < 30_000) {
+    if (!refresh && this.#extractorStatusCache?.candidate === candidate && now - this.#extractorStatusCache.checkedAt < 30_000) {
       return Promise.resolve(this.#extractorStatusCache.value)
     }
     if (this.#extractorStatusInFlight?.candidate === candidate) return this.#extractorStatusInFlight.promise

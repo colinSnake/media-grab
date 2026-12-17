@@ -172,16 +172,18 @@ test('upscale icon distinguishes checking from unavailable capability and reques
     assert.match(html, /超分引擎：引擎不可用/)
   }
 })
-test('download service shares the icon entrance and reflects service and yt-dlp status', () => {
+test('download service shares the icon entrance and reflects service, FFmpeg and yt-dlp status', () => {
   const available = { available: true, version: 'fixture-version', path: '/fixture/yt-dlp', error: '' }
-  for (const [connection, extractor, state, label] of [
+  for (const [connection, extractor, state, label, ffmpeg = available] of [
     ['ready', available, 'ready', '已就绪'],
     ['ready', null, 'checking', '检查中'],
+    ['ready', available, 'checking', '检查中', null],
+    ['ready', available, 'unavailable', '依赖不可用', { ...available, available: false }],
     ['ready', { ...available, available: false }, 'unavailable', '依赖不可用'],
     ['connecting', available, 'checking', '连接中'],
     ['disconnected', available, 'unavailable', '未连接'],
   ]) {
-    const html = renderToStaticMarkup(createElement(DownloadServiceStatus, { connection, extractor, retryCount: 0 }))
+    const html = renderToStaticMarkup(createElement(DownloadServiceStatus, { connection, extractor, ffmpeg, retryCount: 0, onRecheck() {} }))
     assert.match(html, new RegExp('icon-button service-status-trigger download-service-trigger '+state))
     assert.ok(html.includes('aria-label="下载服务：'+label+'，查看详情"'))
     assert.match(html, /lucide-server/)

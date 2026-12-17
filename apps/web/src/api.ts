@@ -166,15 +166,17 @@ export function patchConfig(patch: AppConfigPatch): Promise<AppConfig> {
   return request<AppConfig>('/api/config', { method: 'PATCH', body: JSON.stringify(patch) })
 }
 
-export function parseMedia(input: string, page?: number): Promise<ParseResult> {
+export function parseMedia(input: string, page?: number, signal?: AbortSignal): Promise<ParseResult> {
   return request<ParseResult>('/api/parse', {
+    signal,
     method: 'POST',
     body: JSON.stringify({ input, page }),
   })
 }
 
-export function parseUniversalMedia(input: string): Promise<PublicMediaParseResult> {
+export function parseUniversalMedia(input: string, signal?: AbortSignal): Promise<PublicMediaParseResult> {
   return request<PublicMediaParseResult>('/api/media/parse', {
+    signal,
     method: 'POST',
     body: JSON.stringify({ input }),
   })
@@ -184,15 +186,19 @@ export function getTasks(): Promise<TaskSnapshot[]> {
   return request<TaskSnapshot[]>('/api/tasks')
 }
 
-export interface ExtractorStatus {
+export interface MediaToolStatus {
   available: boolean
   path: string
   version: string
   error: string
 }
 
-export function getExtractorStatus(): Promise<ExtractorStatus> {
-  return request<ExtractorStatus>('/api/extractor/check')
+export function getExtractorStatus(signal?: AbortSignal, refresh = false): Promise<MediaToolStatus> {
+  return request<MediaToolStatus>(refresh ? '/api/extractor/check?refresh=1' : '/api/extractor/check', { signal })
+}
+
+export function getFfmpegStatus(signal?: AbortSignal): Promise<MediaToolStatus> {
+  return request<MediaToolStatus>('/api/ffmpeg/check', { signal })
 }
 
 export function createTask(payload: CreateTaskRequest): Promise<CreateTaskResponse> {

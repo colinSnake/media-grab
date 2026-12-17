@@ -118,5 +118,6 @@ export const mediaRoutes: FastifyPluginAsync<MediaRoutesDeps> = async (app, opts
       .send(await readCoverBody(response))
   })
 
-  app.get('/api/extractor/check', async () => opts.services.media.extractorStatus())
+  app.get<{ Querystring: { refresh?: string } }>('/api/extractor/check', async req =>
+    opts.services.media.extractorStatus(req.query.refresh === '1'))
 }
