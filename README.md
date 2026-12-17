@@ -12,6 +12,10 @@
 
 MediaGrab brings link parsing, media selection, downloads, and task history into one focused desktop workspace. The project began as an effort to make saving authorized media less scattered and more understandable: one place to see what a link contains, what can actually be downloaded, and what happened to each task.
 
+## Version scope
+
+The downloads below are for **v0.1.0 pre-release**. Feature and build instructions describe the **0.1.1 development source**. Use **Start** on a queued task to begin downloading. Select the task to view details and use the separate **Cancel** button to stop it. The current source preserves existing files by numbering new outputs and requires a download directory that supports hard links. If a selected quality becomes unavailable, parse the link again.
+
 ## Download v0.1.0
 
 [Download MediaGrab v0.1.0](https://github.com/colinSnake/media-grab/releases/tag/v0.1.0) — the first desktop **pre-release**, published on October 29, 2026. It brings link parsing, video/audio selection, download tracking, and task history into one local workspace. Installers include Node.js, FFmpeg, and yt-dlp, so these tools do not need to be installed separately.
