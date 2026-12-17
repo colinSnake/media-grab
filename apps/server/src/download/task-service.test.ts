@@ -259,7 +259,7 @@ describe('TaskService task identity', () => {
     expect(result.task.qualityLabel).toBe('720P 30fps')
   })
 
-  it('skips unavailable generic streams when the request selects one', async () => {
+  it('rejects lost or restricted selections at creation and only defaults when the caller omitted the stream', async () => {
     const media: MediaParseResult = {
       platform: 'douyin', input: 'https://example.com/video/unavailable', id: 'unavailable', title: 'test', authorName: '', cover: '', durationSec: 1,
       streams: [
@@ -268,9 +268,72 @@ describe('TaskService task identity', () => {
       ],
       itemCount: 1, capabilities: { video: true, audio: true, image: false, download: true },
     }
-    const result = await service({ media }).create({ platform: 'douyin', input: media.input, streamId: 'restricted', mode: 'video', title: media.title })
+    const downloads = service({ media })
+    const request = { start: false, platform: 'douyin' as const, input: media.input, mode: 'video' as const, title: media.title }
+    for (const streamId of ['restricted', 'missing']) {
+      await expect(downloads.create({ ...request, streamId })).rejects.toMatchObject({ code: 'SELECTED_STREAM_UNAVAILABLE', httpStatus: 409 })
+    }
+    await expect(downloads.create({ ...request, streamId: 'available', qualityLabel: '1080P' }))
+      .rejects.toMatchObject({ code: 'SELECTED_STREAM_UNAVAILABLE' })
+    expect(downloads.list()).toEqual([])
+    const result = await downloads.create(request)
     expect(result.task.streamId).toBe('available')
     expect(result.task.qualityLabel).toBe('720P')
+  })
+
+  it('keeps Bilibili qn on start and retry, even if only a lower quality is available', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'mediagrab-qn-'))
+    const stream = { id: 'video:64', kind: 'video', label: '720P', url: 'https://example.com/low', available: true, backupUrls: [] }
+    const streams = [stream]
+    const fetchImpl = vi.fn(async () => new Response('high'))
+    const downloads = new TaskService({
+      repo: new FakeTaskRepository() as never, platforms: {} as never, dataDir: root,
+      media: { streamsForDownload: async () => streams } as never,
+      config: { get: () => ({ savePath: root, downloadPoolSize: 1 }) } as never, fetchImpl,
+    })
+    try {
+      const { task } = await downloads.create({ start: false, bvid: 'BV1GJ411x7h7', cid: 1, mode: 'video', qn: 80, title: 'clip' })
+      downloads.start(task.id)
+      await waitFor(() => ['success', 'fail'].includes(downloads.get(task.id)?.status ?? ''))
+      expect(downloads.get(task.id)).toMatchObject({ status: 'fail', qn: 80, error: expect.stringContaining('重新解析') })
+      downloads.retry(task.id)
+      await waitFor(() => downloads.get(task.id)?.status === 'fail')
+      expect(fetchImpl).not.toHaveBeenCalled()
+      streams.push({ ...stream, id: 'video:80', label: '1080P', url: 'https://example.com/high' })
+      downloads.retry(task.id)
+      await waitFor(() => downloads.get(task.id)?.status === 'success')
+      expect(fetchImpl).toHaveBeenCalledWith('https://example.com/high', expect.anything())
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['missing', 'restricted', 'changed label', 'wrong kind'])('rejects a queued extractor selection with %s before transfer', async (change) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'mediagrab-stream-'))
+    const chosen = { id: '137', kind: 'video', label: '1080P', url: 'https://example.com/high', available: true, backupUrls: [] }
+    const other = { ...chosen, id: '136', label: '720P', url: 'https://example.com/low' }
+    const input = 'https://www.youtube.com/watch?v=abcdefghijk'
+    const fetchImpl = vi.fn(async () => new Response('wrong stream'))
+    const downloads = new TaskService({
+      repo: new FakeTaskRepository() as never, platforms: {} as never, dataDir: root,
+      media: {
+        parse: async () => ({ id: 'abcdefghijk', platform: 'youtube', input, streams: [chosen, other] }),
+        streamsForDownload: async () => change === 'missing' ? [other] : [other, {
+          ...chosen, available: change !== 'restricted', kind: change === 'wrong kind' ? 'audio' : 'video',
+          label: change === 'changed label' ? '480P' : chosen.label,
+        }],
+      } as never,
+      config: { get: () => ({ savePath: root, downloadPoolSize: 1 }) } as never, fetchImpl,
+    })
+    try {
+      const { task } = await downloads.create({ start: false, platform: 'youtube', input, streamId: chosen.id, mode: 'video', title: 'clip' })
+      downloads.start(task.id)
+      await waitFor(() => ['success', 'fail'].includes(downloads.get(task.id)?.status ?? ''))
+      expect(downloads.get(task.id)).toMatchObject({ status: 'fail', streamId: chosen.id, error: expect.stringContaining('重新解析') })
+      expect(fetchImpl).not.toHaveBeenCalled()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('keeps a selected public Douyin format or fails instead of switching to a yt-dlp format', async () => {

@@ -66,8 +66,38 @@ function mediaStreamLabel(stream: MediaStream): string {
   return stream.codecs || stream.mimeType || (stream.kind === 'audio' ? '音频资源' : stream.kind === 'image' ? '图片资源' : '视频资源')
 }
 
-function isPublicDouyinSelection(task: TaskSnapshot): boolean {
-  return task.platform === 'douyin' && (task.streamId?.startsWith('douyin-public:') === true || /^[a-f0-9]{32}$/i.test(task.streamId ?? ''))
+function unavailableSelection(task: TaskSnapshot): ApiError {
+  const resource = task.platform === 'douyin' && task.mode.startsWith('video') ? '抖音清晰度' : '资源'
+  return new ApiError('SELECTED_STREAM_UNAVAILABLE', `所选${resource}已变化，请重新解析并创建任务`, 'invalid', 409)
+}
+
+/** Re-resolve expiring URLs, but never silently replace the selected format. */
+function selectPrimaryStream(task: TaskSnapshot, streams: MediaStream[], creating = false): MediaStream | undefined {
+  const available = streams.filter((stream) => stream.available)
+  const videos = available.filter((stream) => stream.kind === 'video')
+  const carriesAudio = (stream: MediaStream) => stream.combined || task.platform === 'xiaohongshu'
+  const videoMode = task.mode === 'video' || task.mode === 'video+audio'
+  if (videoMode && task.platform === 'bilibili' && task.qn !== undefined) {
+    const match = videos.find((stream) => stream.id === `video:${task.qn}` || stream.id === String(task.qn))
+    if (!match || (task.streamId !== undefined && task.streamId !== match.id)) throw unavailableSelection(task)
+    return match
+  }
+  if (task.streamId !== undefined) {
+    const match = available.find((stream) => stream.id === task.streamId)
+    // Extractors may reuse a positional ID after a format disappears.
+    if (!match || (task.qualityLabel && task.platform !== 'bilibili' && mediaStreamLabel(match) !== task.qualityLabel)) {
+      throw unavailableSelection(task)
+    }
+    if (videoMode && match.kind === 'video') return match
+    if (task.mode === 'image' && match.kind === 'image') return match
+    if (task.mode === 'audio' && (match.kind === 'audio' || (match.kind === 'video' && carriesAudio(match)))) return match
+    // The UI can switch output mode after selecting a separate DASH track.
+    // Normalize this once, never on start/retry or for a missing selection.
+    if (!creating || match.kind === 'image' || task.mode === 'image') throw unavailableSelection(task)
+  }
+  if (task.mode === 'image') return available.find((stream) => stream.kind === 'image')
+  if (task.mode === 'audio') return available.find((stream) => stream.kind === 'audio') ?? videos.find(carriesAudio)
+  return task.mode === 'video+audio' ? videos.find((stream) => stream.combined) ?? videos[0] : videos[0]
 }
 
 function initialSnapshot(request: CreateTaskRequest): TaskSnapshot {
@@ -178,22 +208,10 @@ export class TaskService {
       task.sourceId = parsed.id
       task.title = task.title || parsed.title
       task.input = parsed.input
-      const requestedStream = parsed.streams.find((stream) => stream.id === task.streamId)
-      const selectedKind = task.mode === 'audio' ? 'audio' : task.mode === 'image' ? 'image' : 'video'
-      const requestedMatches = requestedStream?.kind === selectedKind || task.mode === 'audio' && requestedStream?.kind === 'video' && requestedStream.combined
-      if (isPublicDouyinSelection(task) && (!requestedMatches || requestedStream?.available !== true)) {
-        throw new ApiError('SELECTED_STREAM_UNAVAILABLE', '所选抖音资源已变化，请重新解析并选择清晰度', 'invalid', 409)
-      }
-      if (!requestedMatches || requestedStream?.available !== true) {
-        const preferred = task.mode === 'audio'
-          ? parsed.streams.find((stream) => stream.kind === 'audio' && stream.available)
-            ?? parsed.streams.find((stream) => stream.kind === 'video' && stream.available && (stream.combined || task.platform === 'xiaohongshu'))
-          : task.mode === 'image' ? parsed.streams.find((stream) => stream.kind === 'image' && stream.available)
-          : parsed.streams.find((stream) => stream.kind === 'video' && stream.available && (task.mode !== 'video+audio' || stream.combined)) ?? parsed.streams.find((stream) => stream.kind === 'video' && stream.available)
-        task.streamId = preferred?.id
-      }
-      const selected = parsed.streams.find((stream) => stream.id === task.streamId)
-      if (selected !== undefined) task.qualityLabel = mediaStreamLabel(selected)
+      const selected = selectPrimaryStream(task, parsed.streams, true)
+      if (!selected && task.streamId !== undefined) throw unavailableSelection(task)
+      task.streamId = selected?.id
+      if (selected) task.qualityLabel = mediaStreamLabel(selected)
     }
     if (task.title === '') task.title = task.bvid
     task.dedupeKey = taskDedupeKey(task)
@@ -347,18 +365,13 @@ export class TaskService {
       const platform = task.platform
       const streamId = task.streamId
       const streams = await this.loadStreams(task, controller)
-      if (isPublicDouyinSelection(task) && !streams.some((stream) => stream.id === streamId && stream.available)) {
-        throw new ApiError('SELECTED_STREAM_UNAVAILABLE', '所选抖音清晰度已变化，请重新解析并创建任务', 'invalid', 409)
-      }
-      const audio = task.mode === 'video' || task.mode === 'image' ? undefined : this.pickGenericAudio(streams, task)
-      const video = task.mode === 'image' ? undefined : task.mode === 'audio'
-        ? audio === undefined ? streams.find((stream) => stream.id === streamId && stream.kind === 'video' && stream.available && (stream.combined || platform === 'xiaohongshu'))
-          ?? streams.find((stream) => stream.kind === 'video' && stream.available && (stream.combined || platform === 'xiaohongshu')) : undefined
-        : this.pickGenericVideo(streams, task)
-      const imageStreamId = task.streamId
-      const image = task.mode === 'image' ? streams.find((stream) => stream.kind === 'image' && stream.id === imageStreamId && stream.available) : undefined
-      const audioFromVideo = video !== undefined && audio === undefined && (video.combined || task.platform === 'xiaohongshu')
-      const selectedStream = video ?? audio ?? image
+      const selectedStream = selectPrimaryStream(task, streams)
+      const video = selectedStream?.kind === 'video' ? selectedStream : undefined
+      const image = selectedStream?.kind === 'image' ? selectedStream : undefined
+      const audioFromVideo = video !== undefined && (video.combined || task.platform === 'xiaohongshu')
+      const audio = selectedStream?.kind === 'audio' ? selectedStream
+        : task.mode === 'video+audio' && !audioFromVideo ? streams.find((stream) => stream.kind === 'audio' && stream.available)
+        : undefined
       if (task.mode === 'image' && image === undefined) throw new ApiError('NO_IMAGE_STREAM', '没有找到可下载的图片', 'permission', 403)
       if ((task.mode === 'video' || task.mode === 'video+audio') && video === undefined) throw new ApiError('NO_VIDEO_STREAM', '没有找到可下载的视频流', 'permission', 403)
       if ((task.mode === 'audio' || task.mode === 'video+audio') && audio === undefined && !audioFromVideo) throw new ApiError('NO_AUDIO_STREAM', '没有找到可下载的音频流', 'permission', 403)
@@ -479,19 +492,6 @@ export class TaskService {
     }
   }
 
-  private pickGenericVideo(streams: readonly MediaStream[], task: TaskSnapshot): MediaStream | undefined {
-    const available = streams.filter((stream) => stream.available)
-    if (task.streamId !== undefined) {
-      const selected = available.find((stream) => stream.id === task.streamId && stream.kind === 'video')
-      if (selected !== undefined) return selected
-    }
-    if (task.qn !== undefined) {
-      const selected = available.find((stream) => stream.id === `video:${task.qn}` || stream.id === String(task.qn))
-      if (selected !== undefined) return selected
-    }
-    return available.find((stream) => stream.kind === 'video' && (task.mode !== 'video+audio' || stream.combined)) ?? available.find((stream) => stream.kind === 'video')
-  }
-
   private async loadStreams(task: TaskSnapshot, controller: AbortController): Promise<MediaStream[]> {
     const media = this.#media as unknown as {
       streamsForDownload?: (options: { platform: Exclude<TaskSnapshot['platform'], 'unknown'>; input: string; bvid?: string; cid?: number; signal?: AbortSignal }) => Promise<MediaStream[]>
@@ -502,15 +502,6 @@ export class TaskService {
     }
     const parsed = await this.#media.parse(task.input)
     return parsed.streams
-  }
-
-  private pickGenericAudio(streams: readonly MediaStream[], task: TaskSnapshot): MediaStream | undefined {
-    const available = streams.filter((stream) => stream.available)
-    if (task.mode === 'audio' && task.streamId !== undefined) {
-      const selected = available.find((stream) => stream.id === task.streamId && stream.kind === 'audio')
-      if (selected !== undefined) return selected
-    }
-    return available.find((stream) => stream.kind === 'audio')
   }
 
   private async downloadStream(
