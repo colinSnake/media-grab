@@ -60,6 +60,8 @@ gh workflow run publish-existing-build.yml --ref main \
 6. Tauri 构建原生安装包。macOS 从 DMG 复制应用，Windows 静默安装 NSIS，Linux 安装 deb 并另以 extract-and-run 模式启动 AppImage。每个应用都须启动本地服务，核对核心版本、独立数据目录、随包 Node 与本地 API 认证。烟测结束时测试程序回收进程，应用正常退出仍需另行验收。
 7. 上传安装包、校验和与工具源码。
 
+四个目标都在隔离的生产核心中执行[下载回归](../scripts/smoke-runtime-download.mjs)。使用模拟来源、随包 Node、SQLite 和本机文件系统，验证同名文件保留、所选画质失效时启动与重试均失败，并检查清除记录后文件仍在。此步骤不请求真实站点。
+
 Apple Silicon 构建在打包前另跑依赖能力和资源准备测试，覆盖 Linux 跳过的平台用例。同一台 runner 运行桌面壳的 Rust 单元测试，包括本地服务握手。
 
 媒体工具缓存按 runner、架构及准备脚本内容隔离。命中缓存后仍会校验输入哈希、实际工具版本和运行时；修改工具版本或构建脚本会自动更换缓存。首次运行需要从源码编译 FFmpeg，通常会明显慢于缓存命中的后续运行，实际耗时取决于 runner 和下载速度。

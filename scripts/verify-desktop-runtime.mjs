@@ -71,6 +71,7 @@ const temporaryDir = await mkdtemp(path.join(os.tmpdir(), 'mediagrab-runtime-che
 try {
   const isolatedRuntime = path.join(temporaryDir, 'core')
   await cp(runtimeDir, isolatedRuntime, { recursive: true })
+  await cp(path.join(root, 'scripts/smoke-runtime-download.mjs'), path.join(isolatedRuntime, 'smoke-runtime-download.mjs'))
   await execFileAsync(path.join(isolatedRuntime, nodeName), ['--input-type=module', '-e', `
     import assert from 'node:assert/strict'
     import { createHmac } from 'node:crypto'
@@ -110,6 +111,7 @@ try {
     } finally {
       await app.close()
     }
+    await import('./smoke-runtime-download.mjs')
   `], {
     cwd: isolatedRuntime,
     timeout: 30_000,
@@ -163,6 +165,7 @@ if (ytdlp.stdout.trim() !== manifest.ytDlp?.version) throw new Error('yt-dlp 实
 console.log(JSON.stringify({
   target: `${process.platform}-${process.arch}`,
   isolatedRuntime: 'ok',
+  downloadRegressions: 'ok',
   runtimeMiB: Number((runtimeBytes / 1024 / 1024).toFixed(1)),
   toolsMiB: Number((toolsBytes / 1024 / 1024).toFixed(1)),
   ffmpeg: ffmpeg.stdout.split('\n', 1)[0]?.trim() ?? '',
