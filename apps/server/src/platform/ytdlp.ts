@@ -10,12 +10,26 @@ import { ApiError } from '../lib/errors.js'
 import type { Logger } from '../lib/logger.js'
 import { silentLogger } from '../lib/logger.js'
 import { findRepoRoot } from '../paths.js'
-import { resolveYtDlpExecutable } from '../media-tools.js'
+import { resolveBundledTool, resolveYtDlpExecutable } from '../media-tools.js'
 import { ExtractorGate } from './extractor-gate.js'
 import { parsePublicDouyinVideo } from './douyin-public.js'
 
 const execFileAsync = promisify(execFile)
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
+
+// The bundled macOS executable unpacks and loads native libraries on each launch.
+// A cold --version alone took 43–47 seconds on the 0.1.1 Apple Silicon build.
+export function ytDlpTimeouts(executable: string, platform = process.platform, bundled = resolveBundledTool('yt-dlp')) {
+  return platform === 'darwin' && executable === bundled
+    ? { probe: 90_000, parse: 120_000 }
+    : { probe: 30_000, parse: 45_000 }
+}
+
+function timedOut(error: unknown): boolean {
+  return error instanceof Error && 'killed' in error && error.killed === true &&
+    'signal' in error && error.signal === 'SIGTERM'
+}
+
 type ExecLike = (
   file: string,
   args: readonly string[],
@@ -193,7 +207,7 @@ export class YtDlpAdapter {
         await chmod(cookiePath, 0o600)
         commandArgs = ['--cookies', cookiePath, ...args]
       }
-      return await this.#exec(this.#executable, commandArgs, { timeout: 45_000, maxBuffer: 16 * 1024 * 1024, signal })
+      return await this.#exec(this.#executable, commandArgs, { timeout: ytDlpTimeouts(this.#executable).parse, maxBuffer: 16 * 1024 * 1024, signal })
     } catch (error) {
       if (!this.#allowPythonFallback || !/not found|enoent|cannot find/i.test(error instanceof Error ? error.message : String(error))) {
         throw error
@@ -214,7 +228,11 @@ export class YtDlpAdapter {
     } catch (error) {
       if (error instanceof ApiError) throw error
       if (options?.signal?.aborted) throw new ApiError('TASK_CANCELLED', '任务已取消', 'invalid', 400)
-      this.#logger.warn({ platform: this.platform, error: error instanceof Error ? error.message : String(error) }, 'yt-dlp 解析失败')
+      // execFile's error message includes the full command, signed input URL and cookies path.
+      this.#logger.warn({ platform: this.platform, timedOut: timedOut(error) }, 'yt-dlp 解析失败')
+      if (timedOut(error)) {
+        throw new ApiError('EXTRACTOR_TIMEOUT', `${platformLabel[this.platform]}解析超时，请检查网络和 yt-dlp 后重试。`, 'network', 504)
+      }
       const message = error instanceof Error ? error.message : String(error)
       if (this.platform === 'douyin' && /fresh cookies|failed to download web detail JSON/i.test(message)) {
         try {
@@ -250,7 +268,7 @@ export class YtDlpAdapter {
       if (/private video|video unavailable|not available in your country/i.test(message)) {
         throw new ApiError('MEDIA_PERMISSION_DENIED', '该内容需要登录、受限或当前身份无权访问。', 'permission', 403)
       }
-      throw new ApiError('EXTRACTOR_FAILED', `${platformLabel[this.platform]}解析失败：${message}`, 'network', 502)
+      throw new ApiError('EXTRACTOR_FAILED', `${platformLabel[this.platform]}解析失败，请确认链接可访问并检查 yt-dlp 版本。`, 'network', 502)
     }
 
     let info: YtDlpInfo
@@ -313,9 +331,10 @@ export class YtDlpAdapter {
 export async function checkYtDlp(candidate = ''): Promise<{ available: boolean; path: string; version: string; error: string }> {
   const executable = candidate.trim() || defaultYtDlpExecutable()
   try {
-    const result = await execFileAsync(executable, ['--version'], { timeout: 30_000 })
+    const result = await execFileAsync(executable, ['--version'], { timeout: ytDlpTimeouts(executable).probe })
     return { available: true, path: executable, version: result.stdout.trim(), error: '' }
   } catch (error) {
+    if (timedOut(error)) return { available: false, path: executable, version: '', error: 'yt-dlp 启动超时，请重新检查组件。' }
     if (candidate.trim() === '' && /not found|enoent|cannot find/i.test(error instanceof Error ? error.message : String(error))) {
       try {
         const result = await execFileAsync('python3', ['-m', 'yt_dlp', '--version'], { timeout: 5_000 })

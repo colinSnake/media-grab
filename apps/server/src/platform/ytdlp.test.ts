@@ -352,3 +352,27 @@ describe('YtDlpAdapter', () => {
     await expect(access(cookieFile)).rejects.toThrow()
   })
 })
+
+describe('packaged yt-dlp startup', () => {
+  it('allows the slower macOS single-file executable to initialise before probing or parsing', async () => {
+    const { ytDlpTimeouts } = await import('./ytdlp.js')
+    const executable = '/Applications/MediaGrab.app/Contents/Resources/resources/media-tools/darwin-arm64/yt-dlp'
+    const bundled = ytDlpTimeouts(executable, 'darwin', executable)
+    expect(bundled.probe).toBeGreaterThan(47_000)
+    expect(bundled.parse).toBeGreaterThan(bundled.probe)
+    expect(ytDlpTimeouts('/custom/yt-dlp', 'darwin', executable)).toEqual({ probe: 30_000, parse: 45_000 })
+    expect(ytDlpTimeouts('yt-dlp', 'linux', undefined)).toEqual({ probe: 30_000, parse: 45_000 })
+  })
+
+  it('reports a process timeout without disclosing the command or input URL', async () => {
+    const warn = vi.fn()
+    const adapter = new YtDlpAdapter({
+      platform: 'xiaohongshu', logger: { warn } as never,
+      exec: async () => { throw Object.assign(new Error('Command failed: /secret/yt-dlp https://example.com/?token=private'), { killed: true, signal: 'SIGTERM' }) },
+    })
+    await expect(adapter.parse('https://www.xiaohongshu.com/explore/abc')).rejects.toMatchObject({
+      code: 'EXTRACTOR_TIMEOUT', httpStatus: 504, message: expect.stringContaining('超时'),
+    })
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/secret|token=|https:/)
+  })
+})
