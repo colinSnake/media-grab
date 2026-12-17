@@ -7,6 +7,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
+import { supportsRepairRuntime } from './onnx-runtime-layout.mjs'
 
 const execFileAsync = promisify(execFile)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -52,6 +53,8 @@ await mustBeFile(path.join(runtimeDir, 'node_modules', '@mediagrab', 'shared', '
 await checkNoSymlinks(runtimeDir)
 
 const forbidden = ['src', 'scripts', 'download', 'testing', path.join('dist', 'testing')]
+const includeRepair = supportsRepairRuntime(process.platform, process.arch)
+if (!includeRepair) forbidden.push(path.join('node_modules', 'onnxruntime-node'), path.join('node_modules', 'onnxruntime-common'))
 for (const name of forbidden) {
   if (await stat(path.join(runtimeDir, name)).then(() => true).catch(() => false)) {
     throw new Error(`runtime 不应包含开发目录: ${name}`)
@@ -73,7 +76,8 @@ try {
     import { createHmac } from 'node:crypto'
     import { defaultAppConfig } from '@mediagrab/shared'
     import { buildApp } from './dist/app.js'
-    await import('onnxruntime-node') // Validate native load in the relocated runtime, without model weights.
+    const includeRepair = ${includeRepair}
+    if (includeRepair) await import('onnxruntime-node')
     const token = 'e'.repeat(64)
     const app = await buildApp({ config: defaultAppConfig(), logger: false, coreToken: token })
     try {
@@ -88,6 +92,10 @@ try {
         assert.equal(response.status, 200, endpoint)
         assert.equal(response.headers.get('access-control-allow-origin'), 'tauri://localhost', endpoint)
         const body = await response.json()
+        if (endpoint === '/api/upscale/capability' && !includeRepair) {
+          assert.equal(body.available, false)
+          assert.equal(body.repairAvailable, false)
+        }
         if (endpoint === '/api/health') {
           assert.equal(body.ok, true)
           assert.equal(body.web.built, true)

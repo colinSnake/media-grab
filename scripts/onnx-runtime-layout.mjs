@@ -10,6 +10,37 @@ async function digest(file) {
   return hash.digest('hex')
 }
 
+// Keep in sync with the platform gate in apps/server/src/upscale/tools.ts.
+export function supportsRepairRuntime(platform, arch) {
+  return platform === 'darwin' && arch === 'arm64'
+}
+
+/** Only operate on the temporary production deployment, never the workspace install. */
+export async function stageRepairRuntime(deployDir, {
+  platform = process.platform, arch = process.arch, node = process.execPath,
+} = {}) {
+  const modules = path.join(deployDir, 'node_modules')
+  const runtime = path.join(modules, 'onnxruntime-node')
+  if (!supportsRepairRuntime(platform, arch)) {
+    for (const name of ['onnxruntime-node', 'onnxruntime-common']) {
+      await rm(path.join(modules, name), { recursive: true, force: true })
+    }
+    return
+  }
+  const binaries = path.join(runtime, 'bin', 'napi-v6')
+  const nativeDir = path.join(binaries, platform, arch)
+  if (!(await stat(nativeDir).catch(() => undefined))?.isDirectory()) {
+    throw new Error(`桌面核心缺少本机 ONNX Runtime: ${platform}-${arch}`)
+  }
+  for (const [directory, keep] of [[binaries, platform], [path.join(binaries, platform), arch]]) {
+    for (const name of await readdir(directory)) {
+      if (name !== keep) await rm(path.join(directory, name), { recursive: true, force: true })
+    }
+  }
+  const saved = await pruneDuplicateOnnxLibrary(nativeDir, { platform, node })
+  console.log(`ONNX Runtime 去重: ${(saved / 1024 ** 2).toFixed(2)} MiB`)
+}
+
 /** Only call inside the newly generated, isolated deploy directory. */
 export async function pruneDuplicateOnnxLibrary(directory, {
   platform = process.platform,

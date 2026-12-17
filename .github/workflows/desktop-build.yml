@@ -21,6 +21,8 @@ concurrency:
 env:
   NODE_VERSION: '24.18.1'
   PNPM_VERSION: '10.32.0'
+  # The desktop repair runner uses CPU only. Avoid optional GPU downloads during install.
+  ONNXRUNTIME_NODE_INSTALL: 'skip'
   CARGO_TERM_COLOR: always
 
 jobs:

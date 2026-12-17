@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
-import { pruneDuplicateOnnxLibrary } from './onnx-runtime-layout.mjs'
+import { stageRepairRuntime } from './onnx-runtime-layout.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const { version } = JSON.parse(await readFile(path.join(root, 'apps/server/package.json'), 'utf8'))
@@ -74,30 +74,6 @@ async function removeMatchingFiles(directory, predicate) {
   }
 }
 
-async function keepNativeOnnxRuntime(directory) {
-  const platformDirectory = path.join(directory, 'node_modules/onnxruntime-node/bin/napi-v6')
-  const platform = process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
-  const architecture = process.arch === 'x64' ? 'x64' : process.arch === 'arm64' ? 'arm64' : process.arch
-  const nativeDirectory = path.join(platformDirectory, platform)
-  const entries = await readdir(platformDirectory, { withFileTypes: true })
-  for (const entry of entries) {
-    const entryPath = path.join(platformDirectory, entry.name)
-    if (entry.name !== platform) {
-      await rm(entryPath, { recursive: true, force: true })
-      continue
-    }
-    const architectures = await readdir(entryPath, { withFileTypes: true })
-    for (const candidate of architectures) {
-      if (candidate.isDirectory() && candidate.name !== architecture) await rm(path.join(entryPath, candidate.name), { recursive: true, force: true })
-    }
-  }
-  if (!(await import('node:fs').then(({ existsSync }) => existsSync(path.join(nativeDirectory, architecture))))) {
-    throw new Error(`桌面核心缺少本机 ONNX Runtime: ${platform}-${architecture}`)
-  }
-  const saved = await pruneDuplicateOnnxLibrary(path.join(nativeDirectory, architecture), { node: nodeSource })
-  console.log(`ONNX Runtime 去重: ${(saved / 1024 ** 2).toFixed(2)} MiB`)
-}
-
 console.log('构建 shared 和 server ...')
 run('pnpm', ['build:shared'])
 run('pnpm', ['build:server'])
@@ -119,7 +95,8 @@ const deployArgs = [
   '--config.node-linker=hoisted',
 ]
 if (pnpmMajorVersion() < 12) deployArgs.splice(5, 0, '--legacy')
-run('pnpm', deployArgs)
+// Repair uses the bundled CPU provider. Do not fetch optional CUDA/TensorRT libraries.
+run('pnpm', deployArgs, { ONNXRUNTIME_NODE_INSTALL: 'skip' })
 
 // pnpm deploy keeps a self-link for the workspace package. It is useless at
 // runtime and points outside the deploy directory, so remove it before
@@ -127,7 +104,7 @@ run('pnpm', deployArgs)
 await rm(path.join(deployDir, 'node_modules', '@mediagrab', 'server'), { force: true })
 await rm(path.join(deployDir, 'node_modules', '.pnpm', 'node_modules', '@mediagrab', 'server'), { force: true })
 await normalizeDeployLinks(deployDir)
-await keepNativeOnnxRuntime(deployDir)
+await stageRepairRuntime(deployDir, { node: nodeSource })
 
 const deployedEntry = path.join(deployDir, 'dist', 'index.js')
 const webDist = path.join(root, 'apps', 'web', 'dist')

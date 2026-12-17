@@ -163,3 +163,30 @@ test('ONNX staging removes only byte-identical unreferenced versioned dylibs and
     await assert.rejects(pruneDuplicateOnnxLibrary(root, { ...options, verify: () => { throw new Error('native load failed') } }), /native load failed/)
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('base desktop targets omit repair libraries without touching other deployed modules', async (t) => {
+  const { mkdtemp, mkdir, readdir, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const { stageRepairRuntime } = await import('./onnx-runtime-layout.mjs')
+  for (const platform of ['darwin', 'linux', 'win32']) {
+    const root = await mkdtemp(path.join(tmpdir(), 'mediagrab-deploy-test-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const modules = path.join(root, 'node_modules')
+    for (const name of ['onnxruntime-node', 'onnxruntime-common', 'fastify']) {
+      await mkdir(path.join(modules, name), { recursive: true })
+    }
+    await stageRepairRuntime(root, { platform, arch: 'x64' })
+    assert.deepEqual(await readdir(modules), ['fastify'], platform)
+  }
+})
+
+test('Apple Silicon still requires the native repair runtime', async (t) => {
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const path = await import('node:path')
+  const { stageRepairRuntime } = await import('./onnx-runtime-layout.mjs')
+  const root = await mkdtemp(path.join(tmpdir(), 'mediagrab-deploy-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await assert.rejects(stageRepairRuntime(root, { platform: 'darwin', arch: 'arm64' }), /缺少本机 ONNX Runtime: darwin-arm64/)
+})
