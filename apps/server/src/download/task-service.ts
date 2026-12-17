@@ -574,28 +574,40 @@ export class TaskService {
     const reader = response.body.getReader()
     let downloaded = 0
     const started = Date.now()
+    let lastUpdate = started
+    let reported = 0
+    // Persist the first chunk immediately and the tail even on a read error.
+    // SQLite and the WebSocket fan-out should not run for every network chunk.
+    const report = (flush = false) => {
+      if (downloaded === reported) return
+      const now = Date.now()
+      if (!flush && reported > 0 && now >= lastUpdate && now - lastUpdate < 250) return
+      const current = this.#repo.get(task.id)
+      if (current === null || current.status !== 'downloading') return
+      const elapsedMs = Math.max(1, now - started)
+      reported = downloaded
+      lastUpdate = now
+      this.save(current, {
+        totalBytes,
+        downloadedBytes: phaseBaseDownloaded + downloaded,
+        transferDurationMs: phaseBaseDurationMs + elapsedMs,
+        speedBps: Math.round(downloaded * 1000 / elapsedMs),
+        phase,
+      })
+    }
     try {
       while (true) {
         const next = await reader.read()
         if (next.done) break
         downloaded += next.value.byteLength
         if (!file.write(next.value)) await once(file, 'drain')
-        const current = this.#repo.get(task.id)
-        if (current !== null) {
-          const elapsedMs = Math.max(1, Date.now() - started)
-          this.save(current, {
-            totalBytes,
-            downloadedBytes: current.downloadedBytes + next.value.byteLength,
-            transferDurationMs: phaseBaseDurationMs + elapsedMs,
-            speedBps: Math.round(downloaded * 1000 / elapsedMs),
-            phase,
-          })
-        }
+        report()
       }
     } finally {
       file.end()
       await once(file, 'close').catch(() => {})
       reader.releaseLock()
+      report(true)
     }
     if (rangeSize !== undefined && downloaded !== rangeSize) {
       throw new ApiError('STREAM_INCOMPLETE', '媒体数据不完整，请重试', 'network', 502)

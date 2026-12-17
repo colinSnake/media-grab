@@ -165,6 +165,47 @@ describe('TaskService task identity', () => {
     }
   })
 
+  it.each([false, true])('coalesces burst writes and flushes the trailing bytes on completion or failure (failure=%s)', async (fail) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'mg-coalesce-'))
+    const input = 'https://www.douyin.com/video/123456789'
+    const progress: TaskSnapshot[] = []
+    const media = { parse: async () => ({ platform: 'douyin', input, id: '123456789', title: 'test',
+      streams: [{ id: 'v', kind: 'video', combined: false, label: '720P', url: 'https://example.com/v', backupUrls: [], available: true }],
+    }) }
+    let count = 0
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    const service = new TaskService({
+      repo: new FakeTaskRepository() as never, platforms: {} as never, media: media as never,
+      dataDir: root, config: { get: () => ({ savePath: root, downloadPoolSize: 1 }) } as never,
+      fetchImpl: async () => new Response(new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (count === 64) {
+            if (fail) controller.error(new Error('interrupted'))
+            else controller.close()
+          } else {
+            ++count
+            if (count === 32) now.mockReturnValue(1250)
+            controller.enqueue(Uint8Array.of(count))
+          }
+        },
+      }, { highWaterMark: 0 }), { headers: { 'content-length': fail ? '100' : '64' } }),
+    })
+    service.subscribe(e => {
+      if (e.type === 'task-update' && e.task.phase === 'video' && e.task.downloadedBytes > 0 && e.task.status === 'downloading') progress.push(e.task)
+    })
+    try {
+      const { task } = await service.create({ start: false, platform: 'douyin', input, mode: 'video', title: 'burst' })
+      service.start(task.id)
+      await waitFor(() => service.get(task.id)?.status === (fail ? 'fail' : 'success'))
+      expect(progress.map(t => t.downloadedBytes)).toEqual([1, 32, 64])
+      expect(service.get(task.id)).toMatchObject({ downloadedBytes: 64, totalBytes: fail ? 100 : 64, transferDurationMs: 250 })
+      if (!fail) expect((await readFile(path.join(root, 'burst.mp4'))).length).toBe(64)
+    } finally {
+      now.mockRestore()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('retains partial transfer statistics when a stream fails', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'mediagrab-partial-stats-'))
     const repo = new FakeTaskRepository()
