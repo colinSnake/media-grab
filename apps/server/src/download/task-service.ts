@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createWriteStream, existsSync } from 'node:fs'
-import { mkdir, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
@@ -23,6 +23,7 @@ import type { TaskRepository } from '../store/repositories.js'
 import { resolveDataDir, resolveDownloadDir } from '../paths.js'
 import { resolveFfmpegExecutable } from '../media-tools.js'
 import { DEFAULT_USER_AGENT } from '../bili/http.js'
+import { publishDownloads, type PendingOutput } from './publish.js'
 import { checkFfmpeg, type FfmpegStatus } from './ffmpeg.js'
 
 interface TaskServiceOptions {
@@ -355,15 +356,13 @@ export class TaskService {
     let task = this.#repo.get(id)
     if (task === null) return
     const workDir = path.join(this.#dataDir, 'tasks', id)
-    const outputTemps: string[] = []
+    let stagingDir: string | undefined
 
     try {
       await rm(workDir, { recursive: true, force: true })
       await mkdir(workDir, { recursive: true })
       task = this.save(task, { status: 'downloading', phase: 'pending', error: '' })
       if (task.platform === 'unknown') throw new ApiError('INVALID_TASK', '任务来源未知，无法下载', 'invalid', 400)
-      const platform = task.platform
-      const streamId = task.streamId
       const streams = await this.loadStreams(task, controller)
       const selectedStream = selectPrimaryStream(task, streams)
       const video = selectedStream?.kind === 'video' ? selectedStream : undefined
@@ -406,13 +405,12 @@ export class TaskService {
       task = this.save(this.#repo.get(id) ?? task, { phase: image ? 'done' : 'merge' })
       if (selectedStream === undefined) throw new ApiError('OUTPUT_MISSING', '下载结果不存在', 'fatal', 500)
 
-      const files: TaskSnapshot['files'] = []
-      const pending: Array<{ temp: string; output: string }> = []
-      const prepare = (name: string, kind: TaskSnapshot['files'][number]['kind']) => {
-        const temp = path.join(targetDir, `.${name}.${id}.tmp`)
-        outputTemps.push(temp)
-        pending.push({ temp, output: path.join(targetDir, name) })
-        files.push({ kind, fileName: name })
+      const pending: PendingOutput[] = []
+      const outputWork = await mkdtemp(path.join(targetDir, '.mediagrab-download-'))
+      stagingDir = outputWork
+      const prepare = (fileName: string, kind: PendingOutput['kind']) => {
+        const temp = path.join(outputWork, kind + '.tmp')
+        pending.push({ temp, fileName, kind })
         return temp
       }
 
@@ -476,10 +474,7 @@ export class TaskService {
       for (const { temp } of pending) {
         if (!existsSync(temp) || (await stat(temp)).size === 0) throw new ApiError('OUTPUT_MISSING', '下载完成但输出文件不存在或为空', 'fatal', 500)
       }
-      for (const { temp, output } of pending) {
-        await rename(temp, output)
-        outputTemps.splice(outputTemps.indexOf(temp), 1)
-      }
+      const files = await publishDownloads(targetDir, pending, controller.signal)
       const saved = this.#repo.get(id) ?? task
       this.save(saved, { status: 'success', phase: 'done', speedBps: 0, fileName: files[0]?.fileName ?? '', files, outputDir: targetDir, error: '' })
     } catch (error) {
@@ -488,7 +483,7 @@ export class TaskService {
       else this.save(current, { status: 'fail', speedBps: 0, error: error instanceof Error ? error.message : String(error) })
     } finally {
       await rm(workDir, { recursive: true, force: true })
-      for (const temp of outputTemps) await rm(temp, { force: true })
+      if (stagingDir) await rm(stagingDir, { recursive: true, force: true })
     }
   }
 

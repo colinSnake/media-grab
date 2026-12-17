@@ -1,4 +1,4 @@
-import { access, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { access, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { execFileSync, spawnSync } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
@@ -331,6 +331,33 @@ describe('TaskService task identity', () => {
       await waitFor(() => ['success', 'fail'].includes(downloads.get(task.id)?.status ?? ''))
       expect(downloads.get(task.id)).toMatchObject({ status: 'fail', streamId: chosen.id, error: expect.stringContaining('重新解析') })
       expect(fetchImpl).not.toHaveBeenCalled()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves a pre-existing file and concurrent same-title downloads including retries', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'mediagrab-collision-'))
+    const downloads = new TaskService({
+      repo: new FakeTaskRepository() as never, platforms: {} as never, dataDir: root,
+      media: { streamsForDownload: async ({ cid }: { cid: number }) => [{
+        id: 'video:80', kind: 'video', available: true, url: 'https://example.com/' + cid, backupUrls: [],
+      }] } as never,
+      config: { get: () => ({ savePath: root, downloadPoolSize: 2 }) } as never,
+      fetchImpl: async (url) => new Response(String(url)),
+    })
+    try {
+      await writeFile(path.join(root, '合集.mp4'), 'original')
+      const create = (cid: number) => downloads.create({ bvid: 'BV1GJ411x7h7', cid, mode: 'video', qn: 80, title: '合集' })
+      const [{ task: first }, { task: second }] = await Promise.all([create(1), create(2)])
+      await waitFor(() => downloads.list().every((task) => task.status === 'success'))
+      const names = [first, second].map((task) => downloads.get(task.id)!.fileName)
+      expect(new Set(names)).toEqual(new Set(['合集 (2).mp4', '合集 (3).mp4']))
+      downloads.retry(first.id)
+      await waitFor(() => downloads.get(first.id)?.status === 'success')
+      expect(downloads.get(first.id)).toMatchObject({ fileName: '合集 (4).mp4', files: [{ kind: 'video', fileName: '合集 (4).mp4' }] })
+      expect(await readFile(path.join(root, '合集.mp4'), 'utf8')).toBe('original')
+      for (const [i, name] of names.entries()) expect(await readFile(path.join(root, name), 'utf8')).toBe('https://example.com/' + (i + 1))
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -773,6 +800,19 @@ describe('TaskService task identity', () => {
       expect(taskService.get(result.task.id)).toMatchObject({ status: 'success', files: [{ kind: 'video', fileName: 'separate-video.mp4' }, { kind: 'audio', fileName: 'separate-audio.m4a' }] })
       expect(probe('separate-video.mp4')).toEqual(['video', 'audio'])
       expect(probe('separate-audio.m4a')).toEqual(['audio'])
+
+      // Only the second file collides. The pair must move together, without an orphan video.
+      await rm(path.join(root, 'separate-video.mp4'))
+      await writeFile(path.join(root, 'separate-audio.m4a'), 'existing audio')
+      taskService.retry(result.task.id)
+      await waitFor(() => taskService.get(result.task.id)?.status === 'success')
+      expect(taskService.get(result.task.id)?.files).toEqual([
+        { kind: 'video', fileName: 'separate-video (2).mp4' }, { kind: 'audio', fileName: 'separate-audio (2).m4a' },
+      ])
+      expect(await readFile(path.join(root, 'separate-audio.m4a'), 'utf8')).toBe('existing audio')
+      await expect(access(path.join(root, 'separate-video.mp4'))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(probe('separate-video (2).mp4')).toEqual(['video', 'audio'])
+      expect(probe('separate-audio (2).m4a')).toEqual(['audio'])
     } finally {
       await rm(root, { recursive: true, force: true })
     }
