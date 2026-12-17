@@ -113,6 +113,19 @@ describe('YtDlpAdapter', () => {
     expect(result.capabilities).toMatchObject({ video: true, audio: true, download: true })
   })
 
+  it('小红书仅返回占位标题且没有可用资源时提示更新分享链接', async () => {
+    const adapter = new YtDlpAdapter({
+      platform: 'xiaohongshu',
+      exec: async () => ({
+        stdout: JSON.stringify({ id: 'unavailable', title: 'XiaoHongShu video #unavailable', formats: [], thumbnails: [] }),
+        stderr: '',
+      }),
+    })
+    await expect(adapter.parse('https://www.xiaohongshu.com/explore/unavailable')).rejects.toMatchObject({
+      code: 'XHS_NO_MEDIA', httpStatus: 422, message: expect.stringContaining('完整分享链接'),
+    })
+  })
+
   it('小红书纯图文将 CDN thumbnails 转为可下载图片选项，不把视频封面当成图片', async () => {
     let extractorArgs: readonly string[] = []
     const adapter = new YtDlpAdapter({
@@ -327,7 +340,7 @@ describe('YtDlpAdapter', () => {
         const index = args.indexOf('--cookies')
         cookiePath = String(args[index + 1])
         cookieFileContents = await readFile(cookiePath, 'utf8')
-        return { stdout: JSON.stringify({ id: 'x', formats: [] }), stderr: '' }
+        return { stdout: JSON.stringify({ id: 'x', formats: [{ vcodec: 'h264', url: 'https://example.com/x.mp4' }] }), stderr: '' }
       },
     })
 

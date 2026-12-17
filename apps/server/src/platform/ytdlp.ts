@@ -310,6 +310,11 @@ export class YtDlpAdapter {
         })
       }
     }
+    // --ignore-no-formats-error keeps photo notes usable, but also returns a
+    // placeholder title for inaccessible notes. Do not offer an empty selection.
+    if (this.platform === 'xiaohongshu' && streams.length === 0) {
+      throw new ApiError('XHS_NO_MEDIA', '小红书未返回可下载的视频或图片。请确认笔记可浏览，再从小红书复制完整分享链接。', 'invalid', 422)
+    }
     const video = streams.some((stream) => stream.kind === 'video')
     const audio = streams.some((stream) => stream.kind === 'audio' || stream.combined)
     const image = streams.some((stream) => stream.kind === 'image')
