@@ -74,6 +74,8 @@ async function readPage(response: Response): Promise<string | undefined> {
   return Buffer.concat(chunks, total).toString('utf8')
 }
 
+export const DOUYIN_PUBLIC_PREFIX = 'douyin-public:'
+
 /** Public Jingxuan pages may have media data when Douyin's detail API returns 403. */
 export async function parsePublicDouyinVideo(input: string, fetchImpl: typeof fetch = fetch, signal?: AbortSignal): Promise<MediaParseResult | undefined> {
   const id = await resolveVideoId(input, fetchImpl, signal)
@@ -116,7 +118,7 @@ export async function parsePublicDouyinVideo(input: string, fetchImpl: typeof fe
       ? Number(meta.audio_channels) > 0
       : typeof meta.audio_bitrate_target === 'number' && meta.audio_bitrate_target > 0
     streams.push({
-      id: `douyin-public:${meta.file_id}`,
+      id: `${DOUYIN_PUBLIC_PREFIX}${meta.file_id}`,
       kind: 'video', combined: hasAudio,
       label: `${definition}${fps ? ` ${fps}fps` : ''}`,
       url, backupUrls: backup && backup !== url ? [backup] : [],

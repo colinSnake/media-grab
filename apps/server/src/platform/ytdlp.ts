@@ -12,7 +12,7 @@ import { silentLogger } from '../lib/logger.js'
 import { findRepoRoot } from '../paths.js'
 import { resolveBundledTool, resolveYtDlpExecutable } from '../media-tools.js'
 import { ExtractorGate } from './extractor-gate.js'
-import { parsePublicDouyinVideo } from './douyin-public.js'
+import { DOUYIN_PUBLIC_PREFIX, parsePublicDouyinVideo } from './douyin-public.js'
 
 const execFileAsync = promisify(execFile)
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
@@ -218,7 +218,23 @@ export class YtDlpAdapter {
     }
   }
 
-  async parse(input: string, options?: { signal?: AbortSignal }): Promise<MediaParseResult> {
+  private async parseDouyinPublic(input: string, signal?: AbortSignal): Promise<MediaParseResult> {
+    try {
+      const video = await this.#gate.run(() => parsePublicDouyinVideo(input, this.#fetch, signal), signal)
+      if (video) return video
+      throw new ApiError('DOUYIN_DETAILS_UNAVAILABLE', '抖音公开页未返回该作品的可用详情，请确认它在浏览器中可播放并重新解析', 'permission', 403)
+    } catch (error) {
+      if (signal?.aborted) throw new ApiError('TASK_CANCELLED', '任务已取消', 'invalid', 400)
+      if (error instanceof ApiError) throw error
+      throw new ApiError('DOUYIN_PUBLIC_FETCH_FAILED', '抖音公开页请求失败，请检查网络后重试', 'network', 502)
+    }
+  }
+
+  async parse(input: string, options?: { signal?: AbortSignal; streamId?: string }): Promise<MediaParseResult> {
+    // Only the public page issues these ids. Refresh its URLs on each start or retry.
+    if (this.platform === 'douyin' && options?.streamId?.startsWith(DOUYIN_PUBLIC_PREFIX)) {
+      return this.parseDouyinPublic(input, options.signal)
+    }
     let stdout: string
     try {
       const args = ['--dump-single-json', '--no-warnings', '--no-playlist', '--skip-download', '--ignore-no-formats-error']
@@ -235,15 +251,7 @@ export class YtDlpAdapter {
       }
       const message = error instanceof Error ? error.message : String(error)
       if (this.platform === 'douyin' && /fresh cookies|failed to download web detail JSON/i.test(message)) {
-        try {
-          const publicVideo = await this.#gate.run(() => parsePublicDouyinVideo(input, this.#fetch, options?.signal), options?.signal)
-          if (publicVideo !== undefined) return publicVideo
-          throw new ApiError('DOUYIN_DETAILS_UNAVAILABLE', 'yt-dlp 与抖音公开页都未取得该作品的可用详情，请确认它在浏览器中可播放', 'permission', 403)
-        } catch (fallbackError) {
-          if (options?.signal?.aborted) throw new ApiError('TASK_CANCELLED', '任务已取消', 'invalid', 400)
-          if (fallbackError instanceof ApiError) throw fallbackError
-          throw new ApiError('DOUYIN_PUBLIC_FETCH_FAILED', '抖音公开页请求失败，请检查网络后重试', 'network', 502)
-        }
+        return this.parseDouyinPublic(input, options?.signal)
       }
       if (/not found|enoent|cannot find/i.test(message)) {
         throw new ApiError('EXTRACTOR_UNAVAILABLE', '未找到 yt-dlp。请安装 yt-dlp 并将其加入 PATH，或在设置中配置可执行文件路径。', 'fatal', 503)

@@ -69,6 +69,16 @@ describe('short lived queue selection', () => {
     expect(parse).toHaveBeenCalledTimes(2)
   })
 
+  it('passes the selected stream id and cancellation signal only on download', async () => {
+    const { media, parse } = sample()
+    const signal = new AbortController().signal
+    const streamId = 'douyin-public:format1'
+    await media.parse(input)
+    await media.streamsForDownload({ platform: 'douyin', input, streamId, signal })
+    expect(parse).toHaveBeenNthCalledWith(1, input)
+    expect(parse).toHaveBeenNthCalledWith(2, input, { streamId, signal })
+  })
+
   it('expires and invalidates the selection on credential, tool and adapter changes', async () => {
     const { media, parse, switchAccount, switchTool } = sample()
     vi.useFakeTimers()

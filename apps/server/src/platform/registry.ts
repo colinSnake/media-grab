@@ -24,7 +24,7 @@ export interface PlatformAdapter {
 
 export interface MediaAdapter {
   readonly platform: Exclude<Platform, 'unknown'>
-  parse(input: string, options?: { signal?: AbortSignal }): Promise<MediaParseResult>
+  parse(input: string, options?: { signal?: AbortSignal; streamId?: string }): Promise<MediaParseResult>
 }
 
 class BilibiliAdapter implements PlatformAdapter {
@@ -246,7 +246,7 @@ export class MediaRegistry {
     return result
   }
 
-  async streamsForDownload(options: { platform: Exclude<Platform, 'unknown'>; input: string; bvid?: string; cid?: number; signal?: AbortSignal }): Promise<MediaStream[]> {
+  async streamsForDownload(options: { platform: Exclude<Platform, 'unknown'>; input: string; bvid?: string; cid?: number; streamId?: string; signal?: AbortSignal }): Promise<MediaStream[]> {
     if (options.platform === 'bilibili') {
       if (options.bvid === undefined || options.cid === undefined) throw new ApiError('INVALID_TASK', 'B站任务缺少 bvid/cid', 'invalid', 400)
       const result = await this.#bili.playurl(options.bvid, options.cid, { signal: options.signal })
@@ -263,6 +263,6 @@ export class MediaRegistry {
       ytdlp.setExecutable(this.#config.get().ytDlpPath)
       ytdlp.setCookieProvider(this.#cookieProviders[ytdlp.platform] ?? (() => undefined))
     }
-    return (await adapter.parse(detected.value.raw, { signal: options.signal })).streams
+    return (await adapter.parse(detected.value.raw, { signal: options.signal, streamId: options.streamId })).streams
   }
 }

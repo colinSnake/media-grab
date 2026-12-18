@@ -73,6 +73,7 @@ describe('TaskService task identity', () => {
       service.start(task.id)
       await waitFor(() => service.get(task.id)?.status === 'fail')
       expect(streamsForDownload).toHaveBeenCalledOnce()
+      expect(streamsForDownload).toHaveBeenCalledWith(expect.objectContaining({ streamId: 'a' }))
       expect(service.get(task.id)?.error).toContain('重新解析')
       expect(fetchImpl).not.toHaveBeenCalled()
     } finally {

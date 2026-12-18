@@ -259,6 +259,42 @@ describe('YtDlpAdapter', () => {
     expect(fetchImpl).toHaveBeenCalledOnce()
   })
 
+  it('启动已选抖音公开资源时重新请求当前地址，其他资源仍走正常解析', async () => {
+    const input = 'https://www.douyin.com/video/123'
+    const streamId = 'douyin-public:hd'
+    const exec = vi.fn(async () => ({ stdout: JSON.stringify({ id: '123', formats: [] }), stderr: '' }))
+    const cookieProvider = vi.fn(() => undefined)
+    let version = 0
+    const fetchImpl = vi.fn(async () => {
+      const model = { video_list: [{ main_url: `https://v3.douyinvod.com/${++version}.mp4`, video_meta: { file_id: 'hd' } }] }
+      const result = { gid: '123', video_model: JSON.stringify(model) }
+      const data = { storeState: { detail: { videoData: { result } } } }
+      return new Response(`<script>window._SSR_DATA = ${JSON.stringify({ data })}</script>`)
+    })
+    const adapter = new YtDlpAdapter({ platform: 'douyin', exec, fetchImpl, cookieProvider, gate: new ExtractorGate(0) })
+    for (const attempt of [1, 2]) {
+      const parsed = await adapter.parse(input, { streamId })
+      expect(parsed.streams[0]).toMatchObject({ id: streamId, url: `https://v3.douyinvod.com/${attempt}.mp4` })
+    }
+    expect(exec).not.toHaveBeenCalled()
+    expect(cookieProvider).not.toHaveBeenCalled()
+    await adapter.parse(input, { streamId: '1080p' })
+    expect(exec).toHaveBeenCalledOnce()
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
+  it('取消或找不到原抖音公开作品时不切换到其他来源', async () => {
+    const input = 'https://www.douyin.com/video/123'
+    const streamId = 'douyin-public:hd'
+    const exec = vi.fn(async () => ({ stdout: JSON.stringify({ id: '123', formats: [] }), stderr: '' }))
+    const fetchImpl = vi.fn(async () => new Response('<html/>'))
+    const adapter = new YtDlpAdapter({ platform: 'douyin', exec, fetchImpl, gate: new ExtractorGate(0) })
+    await expect(adapter.parse(input, { streamId })).rejects.toMatchObject({ code: 'DOUYIN_DETAILS_UNAVAILABLE' })
+    await expect(adapter.parse(input, { streamId, signal: AbortSignal.abort() })).rejects.toMatchObject({ code: 'TASK_CANCELLED' })
+    expect(exec).not.toHaveBeenCalled()
+    expect(fetchImpl).toHaveBeenCalledOnce()
+  })
+
   it('把 extractor 限流映射为可重试风险错误', async () => {
     const adapter = new YtDlpAdapter({
       platform: 'xiaohongshu',

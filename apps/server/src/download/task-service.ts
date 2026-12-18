@@ -503,12 +503,12 @@ export class TaskService {
   }
 
   private async loadStreams(task: TaskSnapshot, controller: AbortController): Promise<MediaStream[]> {
-    const media = this.#media as unknown as {
-      streamsForDownload?: (options: { platform: Exclude<TaskSnapshot['platform'], 'unknown'>; input: string; bvid?: string; cid?: number; signal?: AbortSignal }) => Promise<MediaStream[]>
-    }
-    if (media.streamsForDownload !== undefined) {
+    if (this.#media.streamsForDownload !== undefined) {
       if (task.platform === 'unknown') throw new ApiError('INVALID_TASK', '任务来源未知，无法下载', 'invalid', 400)
-      return media.streamsForDownload({ platform: task.platform, input: task.input, bvid: task.bvid, cid: task.cid, signal: controller.signal })
+      return this.#media.streamsForDownload({
+        platform: task.platform, input: task.input, bvid: task.bvid, cid: task.cid,
+        streamId: task.streamId, signal: controller.signal,
+      })
     }
     const parsed = await this.#media.parse(task.input)
     return parsed.streams
