@@ -1,3 +1,4 @@
+import { localTestDmg } from './installer-layout.mjs'
 import { execFile } from 'node:child_process'
 import { mkdtemp, readdir, rename, rm, stat } from 'node:fs/promises'
 import os from 'node:os'
@@ -9,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const bundleDir = path.join(root, 'apps', 'desktop', 'src-tauri', 'target', 'release', 'bundle')
 const execFileAsync = promisify(execFile)
-const requestedImage = process.argv[2]
+const requestedImage = process.argv[2] === '--local-test' ? localTestDmg(root) : process.argv[2]
 if (process.argv.length > 3) throw new Error('Usage: finalize-macos-dmg.mjs [bundle/dmg-file.dmg]')
 
 async function findDiskImages(directory) {
