@@ -8,6 +8,9 @@ importers:
 
   .:
     devDependencies:
+      postcss:
+        specifier: 8.5.30
+        version: 8.5.30
       typescript:
         specifier: ^5.7.2
         version: 5.9.3

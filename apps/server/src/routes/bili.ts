@@ -4,9 +4,9 @@ import { parseBody } from '../lib/validate.js'
 import type { Services } from '../services.js'
 
 /**
- * 解析与取流路由（FR-01/02/03）。
+ * 解析与取流路由。
  *
- * 两条路径都**不依赖任何凭据**：零凭据环境下必须可用（ADR-1）。
+ * 两条路径都**不依赖任何凭据**：零凭据环境下必须可用。
  * 失败一律走统一错误信封（分类 + 中文原因），不做静默降级。
  */
 export interface BiliRoutesDeps {

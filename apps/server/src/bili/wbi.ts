@@ -7,7 +7,7 @@ import type { WbiKeyRepository } from '../store/repositories.js'
 import type { BiliHttp } from './http.js'
 
 /**
- * WBI 签名（ADR-10 / RISK §3.7）。
+ * WBI 签名。
  *
  * 要点：
  * 1. `wbi_img` 的 key **按自然日轮换**，因此缓存必须带"哪一天取的"，跨天自动重取；

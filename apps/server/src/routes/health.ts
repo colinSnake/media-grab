@@ -52,7 +52,7 @@ export const healthRoutes: FastifyPluginAsync<HealthDeps> = async (app, opts) =>
       startedAt: new Date(opts.startedAt).toISOString(),
       uptimeSec: Math.round((Date.now() - opts.startedAt) / 1000),
       runtime: { node: process.version, platform: process.platform, pid: process.pid },
-      // 免登优先：M1 登录态恒为匿名，这里如实返回，而不是假装支持（FR-14 是 M4 的可选增强）
+      // 公开健康检查不返回真实登录状态，账号信息从受保护的接口读取。
       session: { loggedIn: false, vip: false, anonymous: true },
       web: { dist: opts.webDist, built: existsSync(indexHtml) },
       listen: bound,

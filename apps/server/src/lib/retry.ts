@@ -3,13 +3,13 @@ import { ApiError } from './errors.js'
 import { abortError, type SleepFn } from './token-bucket.js'
 
 /**
- * 退避重试（ADR-6：错误分类先于重试）。
+ * 退避重试（错误分类先于重试）。
  *
  * 只有 `network` / `risk` 两类可重试；`auth` / `permission` / `notFound` 重试毫无意义，
  * 只会把风控喂得更饱。
  *
- * 退避时长的两套口径（RISK §6 + 本节说明）：
- * - **后台/下载类**（`BACKGROUND_RETRY`）：严格按 RISK §6 的 30s → 60s → 120s；
+ * 退避时长的两套口径：
+ * - **后台/下载类**（`BACKGROUND_RETRY`）：30s → 60s → 120s；
  * - **交互类**（`INTERACTIVE_RETRY`，解析/取流）：首轮 2s / 8s。
  *   用户点一下解析却要等 30 秒，体验上等于"卡住"；而交互请求量极小，
  *   短退避已经足够脱离瞬时抖动，连续失败由熔断（M4-3）接管。
@@ -26,7 +26,7 @@ export interface RetryPolicy {
   jitterRatio: number
 }
 
-/** RISK §6 的风控退避序列 */
+/** 风控退避序列 */
 export const RISK_BACKOFF_MS = [30_000, 60_000, 120_000] as const
 
 /** 交互式请求（/api/parse、/api/playurl）：短退避，避免用户对着转圈等 30 秒 */
@@ -37,7 +37,7 @@ export const INTERACTIVE_RETRY: RetryPolicy = {
   jitterRatio: 0.2,
 }
 
-/** 后台/下载类请求：按 RISK §6 的完整退避 */
+/** 后台/下载类请求：完整退避 */
 export const BACKGROUND_RETRY: RetryPolicy = {
   maxAttempts: 4,
   riskDelaysMs: RISK_BACKOFF_MS,
@@ -53,7 +53,7 @@ export function isRetryable(err: unknown): boolean {
 /**
  * 本次错误允许的最大尝试次数。
  *
- * `-352`（需要 v_voucher 的风控校验）RISK §6 明确"退避后重试 1 次；仍失败则暂停并提示"，
+ * `-352`（需要 v_voucher 的风控校验）只允许"退避后重试 1 次；仍失败则暂停并提示"，
  * 因此它的尝试次数被压到 2（首次 + 1 次重试）。
  */
 export function maxAttemptsFor(err: unknown, policy: RetryPolicy): number {

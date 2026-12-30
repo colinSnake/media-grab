@@ -78,7 +78,7 @@ async function main(): Promise<void> {
       `buvid3=${device.buvid3Prefix}… buvid4=${device.buvid4Prefix}… b_nut=${device.bNut} source=${device.source}`,
     )
     check(
-      'bili_ticket 免登可得性（RISK §3.3 待实测项）',
+      'bili_ticket 免登可得性',
       init.ticketAvailable,
       init.ticketAvailable
         ? `可得：ticket=${device.ticket.ticket} 有效期至 ${new Date((device.ticket.expireAt ?? 0) * 1000).toISOString()}`
@@ -91,7 +91,7 @@ async function main(): Promise<void> {
     )
 
     /* 2. WBI 签名与时钟校正 */
-    console.log('\n--- 2. WBI 签名与时钟校正（ADR-10） ---')
+    console.log('\n--- 2. WBI 签名与时钟校正 ---')
     const keys = await services.wbi.refresh()
     check(
       'WBI key 从 nav 取得（匿名 nav 返回 -101 但下发 wbi_img）',
@@ -114,7 +114,7 @@ async function main(): Promise<void> {
     )
     const delivered = parsed.qualities.filter((item) => item.available).map((item) => item.qn)
     check(
-      '档位可用性以实际交付为准（ADR-12：不得用 accept_quality）',
+      '档位可用性以实际交付为准（声明可用不代表实际交付）',
       delivered.length > 0 && parsed.qualities.every((item) => !item.available || item.reason === ''),
       `可用=${delivered.join(',')}；全部=${describeQualities(parsed.qualities)}`,
     )
@@ -146,7 +146,7 @@ async function main(): Promise<void> {
     if (streamUrl === undefined) {
       check('带 Referer 可直接取流（不被 403）', false, '没有可用的视频流地址')
     } else {
-      // 按 RISK §3.5：取流必须带视频页 Referer 且 UA 非空，否则 403
+      // 取流必须带视频页 Referer 且 UA 非空，否则 403
       const streamResponse = await fetch(streamUrl, {
         headers: {
           'User-Agent': DEFAULT_USER_AGENT,
@@ -168,7 +168,7 @@ async function main(): Promise<void> {
     }
 
     /* 5. b23.tv 短链 */
-    console.log('\n--- 5. b23.tv 短链归一化（FR-01） ---')
+    console.log('\n--- 5. b23.tv 短链归一化 ---')
     try {
       const resolved = await services.bili.resolveInput(SHORT_LINK)
       check(
@@ -269,7 +269,7 @@ async function main(): Promise<void> {
     }
 
     /* 9. 无凭据落盘检查 */
-    console.log('\n--- 9. 零凭据落盘检查（RISK §1.5） ---')
+    console.log('\n--- 9. 零凭据落盘检查 ---')
     const dump = JSON.stringify({
       device: services.db.prepare('SELECT * FROM device').all(),
       settings: services.db.prepare('SELECT * FROM settings').all(),

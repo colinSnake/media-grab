@@ -76,7 +76,7 @@ export function createServices(options: CreateServicesOptions): Services {
   const tasks = new TaskRepository(db)
   const accounts = new AccountRepository(db)
 
-  // 库里的设置覆盖启动默认值（NFR-10：配置立即生效，重启后仍在）
+  // 库里的设置覆盖启动默认值（配置立即生效，重启后仍在）
   const config = ConfigStore.load(settings, options.config)
 
   const clock = new Clock(options.now)

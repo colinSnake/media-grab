@@ -8,7 +8,7 @@ import { audioContainerSchema, downloadModeSchema } from './config.js'
  * M1 起这里不只报"活着"，还要如实暴露免登链路的关键状态：
  * 设备指纹是否落盘、WBI key 是不是当天的、时钟偏差多少、限速参数是多少。
  * 免登模式下出问题（-412 / 签名失败）基本都出在这四项上，把它们摆在健康检查里
- * 比翻日志快得多。注意所有指纹与 key 都只给**摘要**，不给明文（RISK §4）。
+ * 比翻日志快得多。注意所有指纹与 key 都只给**摘要**，不给明文。
  */
 
 export const fingerprintOverviewSchema = z.object({
@@ -29,7 +29,7 @@ export const fingerprintOverviewSchema = z.object({
 export type FingerprintOverview = z.infer<typeof fingerprintOverviewSchema>
 
 export const rateLimitStatsSchema = z.object({
-  /** 该类别允许的并发上限（RISK §5：playurl ≤2，其它 ≤4，passport =1） */
+  /** 该类别允许的并发上限 */
   limit: z.number().int(),
   active: z.number().int(),
   queued: z.number().int(),

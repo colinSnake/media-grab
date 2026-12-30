@@ -17,7 +17,7 @@ import {
 } from '../lib/token-bucket.js'
 
 /**
- * 唯一的出网入口（NFR-03/04/07）。
+ * 唯一的出网入口。
  *
  * 所有对 B站的请求都必须从这里走，原因不是"代码整洁"，而是三条硬约束只有在这里
  * 才能同时成立：
@@ -32,7 +32,7 @@ import {
 /**
  * 当前稳定 Chrome UA。
  *
- * RISK §3 要求「请求头自洽」：UA 与 `sec-ch-ua` 的版本号必须一致，**一致 > 随机**。
+ * 请求头应自洽：UA 与 `sec-ch-ua` 的版本号必须一致，**一致 > 随机**。
  * 升级时请同时改 UA_MAJOR 与 SEC_CH_UA_PLATFORM，`http.test.ts` 有断言兜底。
  */
 export const UA_MAJOR = '131'
@@ -44,7 +44,7 @@ export const SEC_CH_UA = `"Chromium";v="${UA_MAJOR}", "Google Chrome";v="${UA_MA
 
 export const BILI_HOME = 'https://www.bilibili.com/'
 
-/** 取流地址 120 分钟后过期（RISK §3）；M2 的续传要用它判断是否需要重取 */
+/** 取流地址 120 分钟后过期；M2 的续传要用它判断是否需要重取 */
 export const STREAM_URL_TTL_SEC = 120 * 60
 
 /** 风控拦截页特征（HTML，非 JSON） */
@@ -328,7 +328,7 @@ export class BiliHttp {
       // 跨源 CORS 请求（**含 GET**）必须带 Origin，且 Site 必须是 same-site / cross-site。
       // 实测（M1-9）：声称 `same-origin` 却不带 Origin 的组合会被 WAF 直接判为伪造请求，
       // 返回 HTTP 412 `{"code":-412,"message":"request was banned"}`；
-      // 而 `same-site` + Origin 的组合稳定返回 200。详见 docs/risk-control.md §7。
+      // 而 `same-site` + Origin 的组合稳定返回 200。
       const origin =
         options.origin === undefined
           ? crossOrigin || method !== 'GET'

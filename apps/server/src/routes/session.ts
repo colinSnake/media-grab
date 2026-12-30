@@ -4,10 +4,10 @@ import type { Services } from '../services.js'
 import { parseBody } from '../lib/validate.js'
 
 /**
- * 登录态摘要（TECH §6 接口清单）。
+ * 登录态摘要。
  *
  * 这里刻意不返回任何凭据内容，只返回**是否已登录**与账号/指纹摘要 ——
- * 前端永远拿不到可用于登录的东西（RISK §4）。
+ * 前端永远拿不到可用于登录的东西。
  */
 export interface SessionRoutesDeps {
   services: Services

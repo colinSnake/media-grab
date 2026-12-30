@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Clock } from './clock.js'
 
-describe('时钟校正（ADR-10）', () => {
+describe('时钟校正', () => {
   const LOCAL = Date.parse('2026-10-16T08:30:00Z')
 
   it('本机时钟慢 3 秒时估算出 +3s 偏差', () => {

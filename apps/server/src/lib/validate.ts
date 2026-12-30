@@ -1,7 +1,7 @@
 import { ZodError, z, type ZodTypeAny } from 'zod'
 import { ApiError } from './errors.js'
 
-/** 把 zod 校验错误整理成人能读的一行文案（NFR-07：错误信息要能指导用户改输入） */
+/** 把 zod 校验错误整理成人能读的一行文案（错误信息要能指导用户改输入） */
 export function describeValidationError(err: unknown): string {
   if (err instanceof ZodError) {
     return err.issues

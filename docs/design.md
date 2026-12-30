@@ -1,88 +1,17 @@
-# MediaGrab UI Design Notes
+# 工作台设计
 
-## 目标
+让来源、可用资源、任务状态和下一步操作容易辨认。紫蓝渐变突出主要操作，平台色用于身份识别。状态须有文字或图形线索。深浅主题共享[语义颜色](../apps/web/src/styles.css)，正文不用整体透明度区分层级。
 
-MediaGrab 是一个高频操作型桌面工具。界面需要优先保证扫描效率、状态识别和可操作性，而不是让颜色本身成为视觉焦点。
+## 人工复核
 
-本项目的主题使用语义化颜色 token，并结合 Apple Human Interface Guidelines 中关于清晰、一致性和可访问性的建议：组件只消费角色 token；深色和浅色主题分别提供同一组角色的值。MediaGrab 原有的紫蓝渐变品牌色继续保留。项目级原则和控件规范见 [apple-design.md](apple-design.md)。
+- 圆角按面板、控件、图标递减。悬停、选中和聚焦不能引起位移或裁切焦点环。
+- 检查长标题、双文件、权限错误和 2× 显示。键盘用户应能区分打开详情和取消任务，聚焦时能看清操作目标。
+- 检查减少动态效果、禁用态、遮罩及渐变上的可读性。自动抽查覆盖历史页的代表性文字和可见按钮，其他页面仍需复核。
 
-## 颜色层级
+在有任务的历史页使用 Playwright CLI 的 `run-code --filename apps/web/scripts/check-accessibility.js`。
 
-`apps/web/src/styles.css` 中的颜色分为三层：
+## 参考
 
-1. **基础色**：`--bg`、`--panel`、`--line`、`--purple`、`--green` 等，描述画布、容器、边框和品牌/状态色。
-2. **语义色**：`--text-strong`、`--text-soft`、`--text-muted`、`--text-subtle`、`--text-faint`，以及 `--icon`、`--icon-muted`、`--icon-accent`。组件文字和图标应优先使用这一层。
-3. **组件状态**：选中、悬停、错误、成功等状态通过 `color-mix()` 与主题 token 组合，不在组件规则中重新声明一套主题专属色值。
-
-核心语义约定：
-
-- `--text-strong`：标题、主任务名、输入值等主要信息。
-- `--text-soft`：说明文字、资源标题、空状态辅助信息。
-- `--text-muted`：导航、辅助控件和不抢焦点的可交互文字。
-- `--text-subtle`：标签说明、次级元数据。
-- `--text-faint`：占位符、弱提示和非关键信息。不能用于承载唯一状态信息。
-- `--icon`：默认可交互图标，必须在当前背景上保持清晰。
-- `--icon-muted`：非主操作图标和进度中的中性图标。
-- `--icon-accent`：选中态、模块标题图标和强调操作图标。
-- `--text-on-accent`：渐变主按钮、媒体覆盖层等强调背景上的文字和图标。
-
-## 对比度与可读性
-
-- 正文和操作文字不使用纯粹的“视觉弱化”来表达层级；弱化应通过字号、间距和背景关系共同完成。
-- 浅色主题中的次要文字和图标不能直接沿用暗色主题的高亮色。浅色主题为 `--text-soft`、`--text-subtle`、`--text-faint` 和图标角色提供独立值。
-- 图标默认使用 `currentColor` 或继承父级的语义色。只有平台品牌标识、媒体封面覆盖层等确实需要品牌固定色的场景，才允许使用独立平台 token。
-- 状态不能只靠颜色区分。下载状态同时使用文字标签、图标和颜色表达；错误/成功提示也保留明确文本。
-- 禁止使用 `opacity` 作为常规文字层级方案。透明度会随背景变化，容易在浅色主题下造成不可读文字；只有禁用控件或纯装饰元素可以使用透明度。
-
-## 组件约束
-
-新增组件时遵循以下规则：
-
-```css
-.new-component {
-  color: var(--text-strong);
-  border-color: var(--line);
-  background: var(--panel);
-}
-
-.new-component svg {
-  color: var(--icon);
-}
-
-.new-component[aria-selected='true'] {
-  color: var(--icon-accent);
-  border-color: var(--control-border);
-  background: var(--control-selected);
-}
-```
-
-不要在组件规则中新增 `#xxxxxx`、`rgb()` 或 `rgba()` 形式的文字/图标颜色。需要新增颜色时，先判断它属于基础色、语义色还是状态色，再把深浅主题值放入两个主题 token 区域。
-
-以下内容可以保留独立 token 或固定值：
-
-- 平台品牌标识的固定品牌色。
-- 媒体预览图片上的播放按钮、时长浮层等必须压在图片上的覆盖层。
-- 纯装饰性的渐变、光晕和图形线条。
-
-## 当前主题方向
-
-- 保留 MediaGrab 原有紫蓝渐变品牌色，主题色通过基础色和语义 token 管理。
-- 成功、错误和警告使用独立语义色，不借用品牌渐变表达任务结果。
-- 平台品牌色用于平台标识；媒体封面和首页装饰可使用与内容相符的颜色。
-- 深浅主题分别定义全部基础色和语义色。新增状态必须同时检查两种主题的文字、图标、边框和填充对比度。
-
-## 本次整理范围
-
-- 统一侧边栏、导航、模块标题、输入框、任务列表、设置弹窗和空状态中的文字与图标角色。
-- 修正浅色主题下来源标识、任务平台标签、次级信息和空状态图标偏浅的问题。
-- 将平台标签和状态标签收敛到 `--platform-*`、`--green`、`--red`、`--amber` 等主题 token。
-- 将聚焦、选中、悬停背景改为基于主题 token 的 `color-mix()`，避免同一组件在两个主题下出现反差过大的硬编码色块。
-- 保留品牌渐变，并统一主要面板、任务条目、弹窗、输入框、按钮和选择控件的圆角层级。
-
-后续做视觉调整时，应优先修改 token，而不是在单个组件末尾追加主题覆盖规则。
-
-## 首页动效
-
-首页“把喜欢的内容，带回本地。”区域使用 SVG 绘制轻量的内容流动场景：媒体卡片沿轨道缓慢漂浮，中心星球和前后分层的行星环表达内容进入本地，内容块底部用层叠山峰补足空间层次。这里不使用 canvas，因为图形数量少、需要响应主题颜色和尺寸，SVG 更容易维护，也不会引入额外的绘制循环。
-
-动效只承担空间填充和产品隐喻，不承载操作反馈，不应抢过链接输入和解析按钮的注意力。所有动画都在 `prefers-reduced-motion: reduce` 下关闭；后续新增首页装饰动画也必须提供相同的降级规则。
+- Apple Human Interface Guidelines, [Color](https://developer.apple.com/design/human-interface-guidelines/color)：克制并一致地使用颜色，为浅色、深色和辅助功能情境检查自定义颜色，避免只靠颜色表达信息。
+- Apple Human Interface Guidelines, [Buttons](https://developer.apple.com/design/human-interface-guidelines/buttons)：通过样式、内容和角色表达按钮用途，限制突出按钮数量，并保持同组按钮的尺寸与形状一致。
+- Apple Human Interface Guidelines, [Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility)：关注文本和背景对比度，确保信息不只通过颜色传达。

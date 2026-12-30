@@ -1,5 +1,5 @@
 /**
- * 限速地基（NFR-04 / RISK §5）。
+ * 限速地基。
  *
  * 两个正交的约束，必须同时满足：
  * 1. **最小间隔**（令牌桶）：`api.bilibili.com` 全局 ≥300ms；`passport` 轮询 ≥2s。
@@ -45,7 +45,7 @@ export interface TokenBucketOptions {
 /**
  * 令牌桶。
  *
- * 容量默认为 1，等价于"严格最小间隔"—— 这正是 RISK §5 想要的语义：
+ * 容量默认为 1，等价于"严格最小间隔"：
  * 不需要突发能力，只要保证相邻请求不挨得太近。
  */
 export class TokenBucket {
@@ -180,7 +180,7 @@ export class ConcurrencyLimiter {
 
 /**
  * 限速类别。
- * - `playurl`：取流接口，最敏感（RISK §5 要求 ≤2 并发）
+ * - `playurl`：取流接口，最敏感
  * - `api`：其它 api.bilibili.com 接口
  * - `passport`：扫码轮询，独立 2s 间隔
  * - `other`：www.bilibili.com / b23.tv 等非 api 域
@@ -195,7 +195,7 @@ export const DEFAULT_CLASS_CONCURRENCY: Readonly<Record<RateLimitClass, number>>
 }
 
 export interface BiliRateLimiterOptions {
-  /** api.bilibili.com 的全局最小间隔，默认 300ms（RISK §5 下限） */
+  /** api.bilibili.com 的全局最小间隔，默认 300ms */
   apiMinIntervalMs?: number
   /** passport 轮询最小间隔，默认 2000ms */
   passportMinIntervalMs?: number

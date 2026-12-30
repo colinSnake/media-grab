@@ -19,7 +19,7 @@ import { biliVideoReferer, STREAM_URL_TTL_SEC, type BiliHttp } from './http.js'
 import { signWbiParams, type WbiKeyService } from './wbi.js'
 
 /**
- * 取流 + 档位可用性标注（FR-03 / ADR-7 / ADR-12）。
+ * 取流 + 档位可用性标注。
  *
  * **铁律**：可用性只能按 `dash.video[].id` 的**实际交付**判定。
  * 匿名实测 `BV1GJ411x7h7`：`accept_quality=[112,80,64,32,16]`（声称支持 1080P+），
@@ -115,7 +115,7 @@ export async function fetchPlayurl(
 
   const data = response.envelope.data
   if (!data?.dash) {
-    // 明确失败，绝不静默降级（ADR-7）
+    // 明确失败，绝不静默降级
     throw new ApiError(
       'NO_DASH_STREAM',
       '接口未返回 dash 流（可能是稿件状态或接口行为变化），无法确定可用档位',

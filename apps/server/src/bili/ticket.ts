@@ -14,7 +14,7 @@ import type { BiliHttp } from './http.js'
  * 在无 `SESSDATA`、csrf 为空串时返回 `code=0`，票据为 JWT，`ttl=259200`（3 天）。
  * 注意：RISK-CONTROL 旧稿里的 `…/bilibili-ticket/api/v1/ticket` 已废弃（返回 404）。
  *
- * 拿到票据不代表必须用：拿不到时只记录原因，绝不阻塞解析链路（RISK §3.3）。
+ * 拿到票据不代表必须用：拿不到时只记录原因，绝不阻塞解析链路。
  */
 
 export const TICKET_HMAC_KEY = 'XgwSnGZ1p'

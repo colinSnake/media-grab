@@ -173,7 +173,7 @@ describe('音频档位可用性：同样以实际交付为准', () => {
   })
 })
 
-describe('错误码分类与中文文案（NFR-07：集中在 shared）', () => {
+describe('错误码分类与中文文案（集中在 shared）', () => {
   it('风控 / 账号 / 权限 / 不存在 各归各类', () => {
     expect(classifyBiliCode(-412)).toBe('risk')
     expect(classifyBiliCode(-509)).toBe('risk')

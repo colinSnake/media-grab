@@ -6,7 +6,7 @@ import { BILI_HOME, type BiliHttp } from './http.js'
 import { BiliTicketService, type TicketState } from './ticket.js'
 
 /**
- * 设备指纹（RISK §3.1 / §3.2）。
+ * 设备指纹。
  *
  * **免登下指纹是硬要求，不是可选项**：没有登录态时，风控只能靠设备与请求特征判断，
  * 指纹频繁变化会被当成异常设备。因此：

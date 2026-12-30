@@ -14,7 +14,7 @@ import { createServices, type Services } from '../services.js'
 import { FakeFetch } from '../testing/fake-fetch.js'
 
 /**
- * 路由层验收：**零凭据**环境下的免登链路（ADR-1 / 风控清单第 1、2 项）。
+ * 路由层验收：**零凭据**环境下的免登链路。
  *
  * 全程用假 fetch，不触网；断言的重点是"输出是否如实"：
  * 档位可用性必须来自 `dash.video[].id`，且库里不能出现任何账号凭据。
@@ -175,7 +175,7 @@ describe('POST /api/parse：零凭据解析（风控清单第 1 项）', () => {
     expect(dump).toContain('buvid3') // 指纹是必须落盘的
   })
 
-  it('支持 av 号 / 完整 URL / b23.tv 短链（FR-01）', async () => {
+  it('支持 av 号 / 完整 URL / b23.tv 短链', async () => {
     const fake = buildFake().route(
       'https://b23.tv/',
       { status: 302, text: '', headers: { location: `https://www.bilibili.com/video/${BVID}` } },
@@ -308,7 +308,7 @@ describe('免登相关的只读接口', () => {
   })
 })
 
-describe('配置落库（M1-6 / NFR-10）', () => {
+describe('配置落库', () => {
   it('PATCH /api/config 生效并写入 settings 表', async () => {
     const { app: instance, services: svc } = await setup()
     const patched = await instance.inject({

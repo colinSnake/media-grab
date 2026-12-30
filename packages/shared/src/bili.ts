@@ -9,7 +9,6 @@ import { z } from 'zod'
  *
  * 档位的可得性由 B站服务端鉴权决定，不是本项目的开关：
  * 匿名请求通常只能拿到 240P/360P/480P（部分视频 720P）。
- * 详见 docs/risk-control.md §2。
  */
 export const QN = {
   Q240P: 6,
@@ -57,7 +56,7 @@ export const QUALITY_META: readonly QualityMeta[] = [
   { qn: QN.Q360P, label: '360P 流畅', access: 'anonymous' },
   { qn: QN.Q480P, label: '480P 清晰', access: 'anonymous' },
   // 720P：web 端 UI 要求登录，但直接请求接口匿名常可获取。这里保守归为 login，
-  // 实际是否可选以服务端返回的 accept_quality 为准（RISK §2.2）。
+  // 可选档位以目标分 P 返回的实际媒体流为准。
   { qn: QN.Q720P, label: '720P 高清', access: 'login' },
   { qn: QN.Q720P60, label: '720P60 高帧率', access: 'login' },
   { qn: QN.Q1080P, label: '1080P 高清', access: 'login' },
@@ -364,7 +363,7 @@ export function classifyBiliCode(code: number): BiliErrorKind {
 /**
  * B站业务码 → 中文提示。
  *
- * NFR-07：错误码到用户文案的映射集中在 shared，服务端必须复用这里的文案，
+ * 错误码到用户文案的映射集中在 shared，服务端必须复用这里的文案，
  * 不得在各处自行硬编码。文案要具体、可操作。
  */
 export const BILI_MESSAGE: Readonly<Record<number, string>> = {

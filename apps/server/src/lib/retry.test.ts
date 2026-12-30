@@ -20,7 +20,7 @@ const permission = (): ApiError =>
 /** 无抖动的确定性随机源 */
 const noJitter = (): number => 0.5
 
-describe('错误分类先于重试（ADR-6）', () => {
+describe('错误分类先于重试', () => {
   it('只有 network / risk 可重试', () => {
     expect(isRetryable(network())).toBe(true)
     expect(isRetryable(risk())).toBe(true)
@@ -47,7 +47,7 @@ describe('错误分类先于重试（ADR-6）', () => {
     expect(retryDelayMs(network(), 1, { ...INTERACTIVE_RETRY, networkDelaysMs: [0] }, noJitter)).toBe(0)
   })
 
-  it('-352（需要 v_voucher）最多退避重试 1 次（RISK §6）', () => {
+  it('-352（需要 v_voucher）最多退避重试 1 次', () => {
     expect(maxAttemptsFor(risk(BILI_CODE.RISK_VOUCHER), BACKGROUND_RETRY)).toBe(2)
     expect(maxAttemptsFor(risk(), BACKGROUND_RETRY)).toBe(BACKGROUND_RETRY.maxAttempts)
   })

@@ -9,7 +9,7 @@ import { fetchPlayurl } from './playurl.js'
 import { WbiKeyService } from './wbi.js'
 
 /**
- * 取流解析走 undici **MockAgent**（TECH §8 的指定方式）：全局 fetch 被拦截，
+ * undici MockAgent 拦截全局 fetch，
  * 测试全程不触网。真实匿名实测的基线数据（BV1GJ411x7h7）在这里作为夹具复用。
  */
 
@@ -140,7 +140,7 @@ function interceptPlayurl(reply: (call: number) => { statusCode: number; body: s
   return { paths }
 }
 
-describe('取流与档位可用性（ADR-12：以实际交付为准）', () => {
+describe('取流与档位可用性（以实际交付为准）', () => {
   it('成功解析：可用档位只看 dash.video[].id，声明的高档位标注登录/会员', async () => {
     interceptPlayurl(() => ({ statusCode: 200, body: playurlBody() }))
     const { http, wbi, db } = build()
@@ -214,7 +214,7 @@ describe('取流与档位可用性（ADR-12：以实际交付为准）', () => {
     db.close()
   })
 
-  it('未返回 dash 时明确失败，绝不静默降级（ADR-7）', async () => {
+  it('未返回 dash 时明确失败，绝不静默降级', async () => {
     interceptPlayurl(() => ({ statusCode: 200, body: playurlBody({ omitDash: true }) }))
     const { http, wbi, db } = build()
     await expect(
@@ -224,7 +224,7 @@ describe('取流与档位可用性（ADR-12：以实际交付为准）', () => {
   })
 })
 
-describe('风控与权限错误的处理（RISK §6）', () => {
+describe('风控与权限错误的处理', () => {
   it('-412 退避后重试成功，最终返回结果', async () => {
     interceptPlayurl((call) =>
       call <= 2

@@ -13,7 +13,7 @@ import { fetchVideoDetail, type VideoDetail, type VideoRef } from './view.js'
 import type { WbiKeyService } from './wbi.js'
 
 /**
- * 免登解析链路门面（FR-01 / FR-02 / FR-03）。
+ * 免登解析链路门面。
  *
  * 输入归一化 → 详情与分P → 取流与档位标注。默认匿名，也支持由本机账号服务提供登录态。
  * 解析链路不存在“必须先登录”的分支；登录只扩展平台实际返回的资源权限。
@@ -105,7 +105,7 @@ export class BiliClient {
 
   /**
    * 解析入口：输入 → 视频信息 + 分P + **各档位可用性**。
-   * 可用性取目标分P 的 playurl 实际交付结果（ADR-12）。
+   * 可用性取目标分P 的 playurl 实际交付结果。
    */
   async parse(rawInput: string, page?: number): Promise<ParseResult> {
     const resolved = await this.resolveInput(rawInput)

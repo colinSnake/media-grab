@@ -131,13 +131,13 @@ describe('并发上限', () => {
 })
 
 describe('BiliRateLimiter：最小间隔 + 并发上限一起生效', () => {
-  it('默认间隔符合 RISK §5：api 300ms、passport 2000ms', () => {
+  it('默认间隔：api 300ms、passport 2000ms', () => {
     const stats = new BiliRateLimiter().stats()
     expect(stats.playurl.minIntervalMs).toBe(300)
     expect(stats.passport.minIntervalMs).toBe(2_000)
   })
 
-  it('playurl 并发上限为 2（RISK §5），超出排队', async () => {
+  it('playurl 并发上限为 2，超出排队', async () => {
     const limiter = new BiliRateLimiter({ apiMinIntervalMs: 0, passportMinIntervalMs: 0 })
     const gate = new Gate()
     const block = (): Promise<void> => gate.wait()

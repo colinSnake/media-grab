@@ -7,10 +7,9 @@ import {
 
 /**
  * 统一错误分类。
- * 分类先于重试：只有 network / risk 才值得重试，账号与权限类重试没有意义
- * （见 docs/tech-design.md ADR-6）。
+ * 分类先于重试：只有 network / risk 才值得重试，账号与权限类重试没有意义。
  *
- * B站业务码 → 分类 / 中文文案的映射集中在 `packages/shared`（NFR-07），
+ * B站业务码 → 分类 / 中文文案的映射集中在 `packages/shared`，
  * 本模块只负责把它翻译成 HTTP 语义与统一错误信封。
  */
 export type ErrorKind =
@@ -107,7 +106,7 @@ export function apiErrorFromBiliCode(biliCode: number, message?: string): ApiErr
 /**
  * HTTP 状态码 → 统一错误（响应体不是 B站 JSON 信封时使用）。
  *
- * 412 / 429 属于风控（RISK §6）；403 归为权限类（API 域下的 403 是鉴权拒绝，
+ * 412 / 429 属于风控；403 归为权限类（API 域下的 403 是鉴权拒绝，
  * 取流的 403 是盗链/过期，那条路径由下载引擎按 `network` 处理）。
  */
 export function apiErrorFromHttpStatus(status: number, message?: string): ApiError {

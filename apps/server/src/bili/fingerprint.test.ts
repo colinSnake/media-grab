@@ -50,7 +50,7 @@ function countCalls(fake: FakeFetch, fragment: string): number {
   return fake.calls.filter((call) => call.url.includes(fragment)).length
 }
 
-describe('设备指纹：免登硬要求（RISK §3.1/3.2）', () => {
+describe('设备指纹：免登硬要求', () => {
   it('首次启动取 buvid3/buvid4/b_nut 并落盘', async () => {
     const fake = buildFake()
     const { db, repo, fingerprint } = build(fake)

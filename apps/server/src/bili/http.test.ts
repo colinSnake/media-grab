@@ -59,7 +59,7 @@ function harness(
   return { http, fake, clock, logs, logger }
 }
 
-describe('请求头基线（RISK §7：一致 > 随机）', () => {
+describe('请求头基线（一致 > 随机）', () => {
   it('UA 与 sec-ch-ua 版本号一致，平台一致', () => {
     expect(DEFAULT_USER_AGENT).toContain(`Chrome/${UA_MAJOR}`)
     expect(SEC_CH_UA).toContain(`v="${UA_MAJOR}"`)
