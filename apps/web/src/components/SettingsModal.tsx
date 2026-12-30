@@ -144,7 +144,7 @@ export function SettingsModal({
       <section className="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" onClick={(event) => event.stopPropagation()}>
         <div className="modal-heading">
           <div><h2 id="settings-title">应用设置</h2></div>
-          <button className="icon-button" type="button" data-tooltip="关闭" onClick={onClose}><X /></button>
+          <button className="icon-button" type="button" aria-label="关闭设置" data-tooltip="关闭设置" onClick={onClose}><X /></button>
         </div>
         <div className="settings-layout">
           <div className="settings-general">
