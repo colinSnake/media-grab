@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createReadStream, readdirSync, statSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { sampleScratch } from './upscale-scratch.mjs'
+import { createReadStream } from 'node:fs'
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -12,7 +13,7 @@ if (runtime && !path.isAbsolute(runtime)) throw new Error('MEDIAGRAB_UPSCALE_RUN
 const load = (file) => runtime
   ? import(pathToFileURL(path.join(runtime, 'dist', file)).href)
   : import(pathToFileURL(path.join(root, 'apps/server/dist', file)).href)
-const [{ Database }, { UpscaleService }] = await Promise.all([load('store/db.js'), load('upscale/service.js')])
+const [{ Database }, { UpscaleService }, { videoBatchSize }] = await Promise.all([load('store/db.js'), load('upscale/service.js'), load('upscale/video-limits.js')])
 // Fixture generation may use a developer FFmpeg; processing must use the pinned tools.
 const ffmpeg = path.join(process.env.MEDIAGRAB_UPSCALE_DIR ?? '', 'ffmpeg')
 if (!path.isAbsolute(ffmpeg)) throw new Error('Set MEDIAGRAB_UPSCALE_DIR to explicit prepared dependencies')
@@ -24,8 +25,9 @@ const outputRoot = path.join(root, 'artifacts/upscale-validation')
 await mkdir(outputRoot, { recursive: true })
 const dir = await mkdtemp(path.join(outputRoot, 'run-'))
 const db = Database.open(path.join(dir, 'test.db'))
-const service = new UpscaleService(db)
-const report = { directory: dir, date: new Date().toISOString(), platform: `${process.platform}-${process.arch}`, runtime: runtime ?? 'repository build', chip: execFileSync('/usr/sbin/sysctl', ['-n', 'machdep.cpu.brand_string'], { encoding: 'utf8' }).trim(), memoryBytes: Number(execFileSync('/usr/sbin/sysctl', ['-n', 'hw.memsize'], { encoding: 'utf8' })), settings: { batch: 12, tile: 256, threads: '1:1:1', encoderThreads: 4, decoderThreads: 2, lookahead: 8, maxrate: '80M' }, idleDriverRssKiB: process.memoryUsage().rss / 1024, cases: [], rejectedInputs: [] }
+const workspaceDir = path.join(dir, 'tasks')
+const service = new UpscaleService(db, { workspaceDir })
+const report = { directory: dir, date: new Date().toISOString(), platform: `${process.platform}-${process.arch}`, runtime: runtime ?? 'repository build', chip: execFileSync('/usr/sbin/sysctl', ['-n', 'machdep.cpu.brand_string'], { encoding: 'utf8' }).trim(), memoryBytes: Number(execFileSync('/usr/sbin/sysctl', ['-n', 'hw.memsize'], { encoding: 'utf8' })), settings: { tile: 256, threads: '1:1:1', encoderThreads: 4, decoderThreads: 2, lookahead: 8, maxrate: '80M' }, idleDriverRssKiB: process.memoryUsage().rss / 1024, cases: [], rejectedInputs: [] }
 const hash = async (file) => { const h = createHash('sha256'); for await (const d of createReadStream(file)) h.update(d); return h.digest('hex') }
 function snapshot(peaks) {
   const rows = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,rss=,comm='], { encoding: 'utf8' }).trim().split('\n').map((s) => { const [, pid, ppid, rss, command] = s.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+)$/) ?? []; return { pid: Number(pid), ppid: Number(ppid), rss: Number(rss), command } })
@@ -47,19 +49,6 @@ function snapshot(peaks) {
   peaks.concurrentSupervisorSum = Math.max(peaks.concurrentSupervisorSum ?? 0, supervisorSum)
   return engineRunning
 }
-function scratchSnapshot(peaks) {
-  let bytes = 0, pngs = 0
-  const visit = (folder) => {
-    for (const entry of readdirSync(folder, { withFileTypes: true })) {
-      const file = path.join(folder, entry.name)
-      if (entry.isDirectory()) visit(file)
-      else if (entry.isFile()) { bytes += statSync(file).size; if (entry.name.endsWith('.png')) pngs++ }
-    }
-  }
-  try { for (const name of readdirSync(dir)) if (name.startsWith('.mediagrab-upscale-')) visit(path.join(dir, name)) } catch (e) { if (e.code !== 'ENOENT') throw e }
-  peaks.scratchLogicalBytes = Math.max(peaks.scratchLogicalBytes ?? 0, bytes)
-  peaks.pngFiles = Math.max(peaks.pngFiles ?? 0, pngs)
-}
 async function execute(input, name, cancel = false) {
   const before = await hash(input)
   const start = performance.now(), peaks = {}
@@ -68,7 +57,7 @@ async function execute(input, name, cancel = false) {
   let didCancel = false
   const timer = setInterval(() => {
     const engineRunning = snapshot(peaks)
-    scratchSnapshot(peaks)
+    sampleScratch(workspaceDir, dir, peaks, task.id)
     if (cancel && !didCancel && engineRunning) { didCancel = true; service.cancel(task.id) }
   }, 50)
   let result
@@ -82,8 +71,12 @@ async function execute(input, name, cancel = false) {
   assert.equal(result.status, cancel ? 'cancelled' : 'succeeded', JSON.stringify(result.error))
   if (cancel) await assert.rejects(stat(path.join(dir, name)))
   else { assert.equal(result.completedFrames, result.media.frames); assert.equal(await hash(result.result.path), result.result.sha256) }
-  const record = { task: result, elapsedSeconds: (performance.now() - start) / 1000, sampledPeakRssKiB: peaks, sourceSha256: before }
-  assert.ok((peaks.pngFiles ?? 0) <= 24, 'bounded batch must not accumulate whole-video PNGs')
+  const { cacheLogicalBytes, publishLogicalBytes, scratchLogicalBytes, pngFiles, ...rss } = peaks
+  const batchSize = videoBatchSize(result.media)
+  assert.ok(cacheLogicalBytes > 0, 'No workspace samples captured')
+  assert.ok(pngFiles <= 2 * batchSize, 'frame cache exceeds current resolution budget')
+  const record = { task: result, elapsedSeconds: (performance.now() - start) / 1000, sampledPeakRssKiB: rss,
+    scratch: { cacheLogicalBytes, publishLogicalBytes, scratchLogicalBytes, pngFiles, batchSize }, sourceSha256: before }
   report.cases.push(record)
   console.log(JSON.stringify(record, null, 2))
   return result
@@ -91,7 +84,7 @@ async function execute(input, name, cancel = false) {
 try {
   report.capability = (await service.capabilities()).capability
   assert.equal(report.capability.available, true, report.capability.reason)
-  const selectedCases = new Set((process.env.UPSCALER_TEST_CASES ?? 'synthetic,unsupported,cancel,reference').split(','))
+  const selectedCases = new Set((process.env.UPSCALER_TEST_CASES ?? 'synthetic,pixel-aspect,unsupported,cancel,reference').split(','))
   const syntheticCases = [[false, '24', 26], [true, '24000/1001', 26]]
   if (process.env.UPSCALER_LONG_VIDEO === '1') syntheticCases.push([false, '1', 600])
   if (selectedCases.has('synthetic')) for (const [audio, fps, frames] of syntheticCases) {
@@ -104,6 +97,27 @@ try {
     await assert.rejects(service.create({ grant: g.grant, fileName: path.basename(out.output) }), /已存在/)
     const same = await service.authorize(input, dir)
     await assert.rejects(service.create({ grant: same.grant, fileName: path.basename(input) }), /源文件/)
+  }
+  // Real SAR metadata must survive MP4 encoding/demuxing before admission.
+  if (selectedCases.has('pixel-aspect')) for (const [sar, supported] of [
+    ['640:639', true], ['639:640', true], ['2:1', false], ['500:499', false],
+  ]) {
+    const input = path.join(dir, `sar-${sar.replace(':', '-')}.mp4`)
+    execFileSync(fixtureFfmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x72:rate=24', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-frames:v', '26', '-t', String(26 / 24), '-vf', `setsar=${sar.replace(':', '/')}:max=10000`, '-c:a', 'aac', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-bf', '0', input])
+    const probeVideo = (file) => JSON.parse(execFileSync(path.join(path.dirname(ffmpeg), 'ffprobe'), ['-v', 'error', '-select_streams', 'v:0', '-show_streams', '-of', 'json', file], { encoding: 'utf8' })).streams[0]
+    assert.equal(probeVideo(input).sample_aspect_ratio, sar, 'fixture must carry the intended SAR')
+    if (supported) {
+      const out = await execute(input, `sar-${sar.replace(':', '-')}-2x.mp4`)
+      const video = probeVideo(out.result.path)
+      assert.equal(video.sample_aspect_ratio, '1:1', 'near-square inputs must produce strictly square pixels')
+      assert.equal(video.width, 256); assert.equal(video.height, 144)
+      assert.match(out.result.audioSha256, /^SHA256=/)
+    } else {
+      const before = await hash(input)
+      await assert.rejects(service.authorize(input, dir), /方形像素/)
+      assert.equal(await hash(input), before)
+      report.rejectedInputs.push({ kind: `SAR ${sar}`, sha256: before })
+    }
   }
   const silent = path.join(dir, '中文 无音轨.mp4')
   // Real containers exercise ffprobe and the admission path, not a mocked metadata object.
@@ -148,7 +162,7 @@ try {
   throw error
 } finally {
   await service.close(); db.close()
-  report.leftoverWorkDirs = (await readdir(dir)).filter((s) => s.startsWith('.mediagrab-upscale-'))
+  report.leftoverWorkDirs = sampleScratch(workspaceDir, dir, {})
   report.afterCloseDriverRssKiB = process.memoryUsage().rss / 1024
   report.measurement = 'Sampled RSS every 50ms; owned tree excludes ps. RSS is not GPU allocation, unique physical memory or whole desktop-app memory. Scratch is logical bytes.'
   report.finishedAt = new Date().toISOString()

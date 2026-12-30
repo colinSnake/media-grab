@@ -13,14 +13,16 @@ const worker = `
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
-import {readFile,readdir,writeFile} from 'node:fs/promises';
+import {readFile,writeFile} from 'node:fs/promises';
+import { sampleScratch } from './upscale-scratch.mjs';
 import path from 'node:path';
 import {Database} from './dist/store/db.js';
 import {UpscaleService} from './dist/upscale/service.js';
 const root=process.env.UPSCALER_VALIDATION_ROOT;
 const input=path.join(root,'input.mp4'),output=path.join(root,'results');
 const hash=async(file)=>{const h=createHash('sha256');for await(const b of createReadStream(file))h.update(b);return h.digest('hex')};
-const db=Database.open(path.join(root,'test.db')),service=new UpscaleService(db);
+const workspaceDir=path.join(root,'tasks');
+const db=Database.open(path.join(root,'test.db')),service=new UpscaleService(db,{ workspaceDir });
 const report={date:new Date().toISOString(),runtime:process.execPath,scope:'Relocated upscale modules/dependencies only, not a complete release bundle or GUI acceptance',redistributionReviewed:false,developerPathAvailable:process.env.PATH,explicitUpscaleOverride:process.env.MEDIAGRAB_UPSCALE_DIR??null};
 try {
  const before=await hash(input),start=performance.now();
@@ -43,7 +45,7 @@ try {
 } catch(error){report.failure=error instanceof Error?error.stack:String(error);throw error}
 finally{
  await service.close();db.close();
- report.leftoverWorkDirs=(await readdir(output)).filter(name=>name.startsWith('.mediagrab-upscale-'));
+ report.leftoverWorkDirs=sampleScratch(workspaceDir,output,{});
  await writeFile(path.join(root,'report.json'),JSON.stringify(report,null,2)+'\\n');
  assert.deepEqual(report.leftoverWorkDirs,[]);
 }
@@ -79,6 +81,7 @@ export async function main(args = process.argv.slice(2)) {
   await cp(path.join(repositoryRoot, 'packages/shared/dist'), path.join(shared, 'dist'), { recursive: true, dereference: true })
   await cp(await realpath(path.join(repositoryRoot, 'apps/server/node_modules/zod')), path.join(core, 'node_modules/zod'), { recursive: true, dereference: true })
   await copyFile(source, path.join(root, 'input.mp4'))
+  await copyFile(new URL('./upscale-scratch.mjs', import.meta.url), path.join(core, 'upscale-scratch.mjs'))
   await writeFile(path.join(core, 'relocation-worker.mjs'), worker)
   await noSymlinks(resources)
   console.log(`Isolated module/resource tree (not a release .app): ${root}`)

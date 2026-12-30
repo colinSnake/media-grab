@@ -1,3 +1,4 @@
+import { sampleScratch } from './upscale-scratch.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -46,8 +47,10 @@ function fixture(width, height) {
 }
 const hash = (buffer) => createHash('sha256').update(buffer).digest('hex')
 const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'mediagrab-image-regression-')))
+const workspaceDir = path.join(root, 'tasks')
+process.env.MEDIAGRAB_TASK_DATA_DIR = workspaceDir
 const db = Database.open(':memory:')
-let service = new UpscaleService(db)
+let service = new UpscaleService(db, { workspaceDir })
 const repeat = Number(process.env.UPSCALER_IMAGE_REPEAT || 0)
 assert.ok(Number.isInteger(repeat) && repeat >= 0 && repeat <= 10, 'UPSCALER_IMAGE_REPEAT must be an integer from 0 to 10')
 const report = { testedAt: new Date().toISOString(), platform: `${process.platform}-${process.arch}`, runtime, node: process.version, cases: [] }
@@ -203,15 +206,15 @@ try {
     report.cases.push({ label: `repeat-${cycle}-inference-cancel`, inferenceStarted, reapedProcesses: ownedPids.size, previewCleaned: true })
     await runCase(`repeat-${cycle}-repair`, 512, 512, { repair: true })
     const statuses = service.list().map(({ id, status }) => ({ id, status }))
-    await service.close(); service = new UpscaleService(db)
+    await service.close(); service = new UpscaleService(db, { workspaceDir })
     assert.deepEqual(service.list().map(({ id, status }) => ({ id, status })), statuses)
-    assert.ok(!(await readdir(root)).some((name) => name.startsWith('.mediagrab-upscale-')))
+    assert.deepEqual(sampleScratch(workspaceDir, root, {}), [])
     report.cases.push({ label: `repeat-${cycle}-restart-cleanup`, passed: true, coreRssBytes: process.memoryUsage().rss })
   }
   const stress = process.env.UPSCALER_IMAGE_STRESS === '1'
   if (stress) for (const [width, height] of [[1600, 1250], [2000, 2000], [4000, 2000]]) await runCase(`stress-${width * height}`, width, height, { repair: true })
   await service.close()
-  assert.ok(!(await readdir(root)).some((name) => name.startsWith('.mediagrab-upscale-')))
+  assert.deepEqual(sampleScratch(workspaceDir, root, {}), [])
   report.source = 'locally generated synthetic fixtures; not a real-photo quality or low-memory pressure result'
   const directory = path.resolve('artifacts/upscale-image-regression')
   await mkdir(directory, { recursive: true })
