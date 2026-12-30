@@ -1,3 +1,4 @@
+import { verifyRuntime } from './yt-dlp-layout.mjs'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
@@ -7,6 +8,7 @@ import path from 'node:path'
 import process from 'node:process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
+import { supportsRepairRuntime } from './onnx-runtime-layout.mjs'
 
 const execFileAsync = promisify(execFile)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -52,6 +54,8 @@ await mustBeFile(path.join(runtimeDir, 'node_modules', '@mediagrab', 'shared', '
 await checkNoSymlinks(runtimeDir)
 
 const forbidden = ['src', 'scripts', 'download', 'testing', path.join('dist', 'testing')]
+const includeRepair = supportsRepairRuntime(process.platform, process.arch)
+if (!includeRepair) forbidden.push(path.join('node_modules', 'onnxruntime-node'), path.join('node_modules', 'onnxruntime-common'))
 for (const name of forbidden) {
   if (await stat(path.join(runtimeDir, name)).then(() => true).catch(() => false)) {
     throw new Error(`runtime 不应包含开发目录: ${name}`)
@@ -68,12 +72,14 @@ const temporaryDir = await mkdtemp(path.join(os.tmpdir(), 'mediagrab-runtime-che
 try {
   const isolatedRuntime = path.join(temporaryDir, 'core')
   await cp(runtimeDir, isolatedRuntime, { recursive: true })
+  await cp(path.join(root, 'scripts/smoke-runtime-download.mjs'), path.join(isolatedRuntime, 'smoke-runtime-download.mjs'))
   await execFileAsync(path.join(isolatedRuntime, nodeName), ['--input-type=module', '-e', `
     import assert from 'node:assert/strict'
     import { createHmac } from 'node:crypto'
     import { defaultAppConfig } from '@mediagrab/shared'
     import { buildApp } from './dist/app.js'
-    await import('onnxruntime-node') // Validate native load in the relocated runtime, without model weights.
+    const includeRepair = ${includeRepair}
+    if (includeRepair) await import('onnxruntime-node')
     const token = 'e'.repeat(64)
     const app = await buildApp({ config: defaultAppConfig(), logger: false, coreToken: token })
     try {
@@ -88,6 +94,10 @@ try {
         assert.equal(response.status, 200, endpoint)
         assert.equal(response.headers.get('access-control-allow-origin'), 'tauri://localhost', endpoint)
         const body = await response.json()
+        if (endpoint === '/api/upscale/capability' && !includeRepair) {
+          assert.equal(body.available, false)
+          assert.equal(body.repairAvailable, false)
+        }
         if (endpoint === '/api/health') {
           assert.equal(body.ok, true)
           assert.equal(body.web.built, true)
@@ -102,6 +112,7 @@ try {
     } finally {
       await app.close()
     }
+    await import('./smoke-runtime-download.mjs')
   `], {
     cwd: isolatedRuntime,
     timeout: 30_000,
@@ -132,12 +143,6 @@ if (toolsBytes > toolsLimit) {
   throw new Error(`媒体工具体积 ${(toolsBytes / 1024 / 1024).toFixed(1)} MiB 超过上限 ${(toolsLimit / 1024 / 1024).toFixed(0)} MiB`)
 }
 
-const [ffmpeg, ytdlp] = await Promise.all([
-  execFileAsync(path.join(toolsDir, `ffmpeg${toolSuffix}`), ['-version'], { timeout: 60_000 }),
-  execFileAsync(path.join(toolsDir, `yt-dlp${toolSuffix}`), ['--version'], { timeout: 60_000 }),
-])
-if (!/^ffmpeg version\s/i.test(ffmpeg.stdout)) throw new Error('内置 FFmpeg 没有返回可识别的版本信息。')
-if (!/^\d+\.\d+(?:\.\d+)?(?:$|\s)/.test(ytdlp.stdout.trim())) throw new Error('内置 yt-dlp 没有返回可识别的版本信息。')
 const manifest = JSON.parse(await readFile(path.join(toolsDir, 'tools-manifest.json'), 'utf8'))
 if (manifest.target !== `${process.platform}-${process.arch}`) throw new Error('工具 manifest 的目标平台与当前构建不一致。')
 for (const [name, expectedHash] of [
@@ -148,6 +153,13 @@ for (const [name, expectedHash] of [
   const actualHash = createHash('sha256').update(await readFile(path.join(toolsDir, name))).digest('hex')
   if (actualHash !== expectedHash) throw new Error(`${name} 与工具 manifest 中的 SHA-256 不匹配。`)
 }
+await verifyRuntime(toolsDir, manifest.ytDlp)
+const [ffmpeg, ytdlp] = await Promise.all([
+  execFileAsync(path.join(toolsDir, `ffmpeg${toolSuffix}`), ['-version'], { timeout: 60_000 }),
+  execFileAsync(path.join(toolsDir, `yt-dlp${toolSuffix}`), ['--version'], { timeout: 60_000 }),
+])
+if (!/^ffmpeg version\s/i.test(ffmpeg.stdout)) throw new Error('内置 FFmpeg 没有返回可识别的版本信息。')
+if (!/^\d+\.\d+(?:\.\d+)?(?:$|\s)/.test(ytdlp.stdout.trim())) throw new Error('内置 yt-dlp 没有返回可识别的版本信息。')
 if (!manifest.ffmpeg?.version || !ffmpeg.stdout.includes(`ffmpeg version ${manifest.ffmpeg.version}`)) {
   throw new Error('FFmpeg 实际版本与工具 manifest 不一致。')
 }
@@ -155,6 +167,7 @@ if (ytdlp.stdout.trim() !== manifest.ytDlp?.version) throw new Error('yt-dlp 实
 console.log(JSON.stringify({
   target: `${process.platform}-${process.arch}`,
   isolatedRuntime: 'ok',
+  downloadRegressions: 'ok',
   runtimeMiB: Number((runtimeBytes / 1024 / 1024).toFixed(1)),
   toolsMiB: Number((toolsBytes / 1024 / 1024).toFixed(1)),
   ffmpeg: ffmpeg.stdout.split('\n', 1)[0]?.trim() ?? '',

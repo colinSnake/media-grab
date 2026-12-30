@@ -1,6 +1,7 @@
+import { runtimeDigest, verifyRuntime } from './yt-dlp-layout.mjs'
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream } from 'node:fs'
-import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
@@ -101,6 +102,17 @@ async function stageInput(label, url, sourceFile, expectedHash, maxBytes) {
   if (size === 0 || size > maxBytes) throw new Error(`${label} 大小无效: ${(size / 1024 / 1024).toFixed(1)} MiB`)
   const actualHash = await sha256(staged)
   if (actualHash !== expectedHash) throw new Error(`${label} SHA-256 不匹配: ${actualHash}`)
+  // Verify the pinned archive before invoking unzip. Keep the old binary input
+  // format available for local builds and the Windows/Linux distributions.
+  if (label === 'yt-dlp' && process.platform === 'darwin' && (sourceFile || url).endsWith('.zip')) {
+    const folder = path.join(temporaryDir, 'macos')
+    await execFileAsync('/usr/bin/unzip', ['-q', staged, '-d', folder])
+    const file = path.join(folder, 'yt-dlp_macos')
+    const runtime = path.join(folder, '_internal')
+    await chmod(file, 0o755)
+    return { path: file, size: (await stat(file)).size, sha256: await sha256(file),
+      runtime, metadata: { archiveSha256: actualHash, runtimeSha256: await runtimeDigest(runtime) } }
+  }
   if (process.platform !== 'win32') await chmod(staged, 0o755)
   return { path: staged, size, sha256: actualHash }
 }
@@ -146,6 +158,15 @@ try {
   }
 
   await mkdir(destination, { recursive: true })
+  if (ytDlp.runtime) {
+    const runtime = path.join(destination, '_internal')
+    // A previous staging directory may belong to a local build. Never merge
+    // or delete its contents when switching versions.
+    if (!await stat(runtime).catch(error => { if (error.code !== 'ENOENT') throw error })) {
+      await cp(ytDlp.runtime, runtime, { recursive: true, force: false, errorOnExist: true })
+    }
+  }
+  await verifyRuntime(destination, ytDlp.metadata ?? {})
   const stagedOutputs = [
     { source: ytDlp.path, name: ytDlpName },
     { source: ffmpeg.path, name: ffmpegName },
@@ -162,7 +183,7 @@ try {
 
   const manifest = {
     target,
-    ytDlp: { version: ytDlpVersion, sha256: ytDlp.sha256, sizeBytes: ytDlp.size, license: 'Unlicense source; bundled dependencies have separate licenses; see included notices' },
+    ytDlp: { version: ytDlpVersion, sha256: ytDlp.sha256, sizeBytes: ytDlp.size, ...ytDlp.metadata, license: 'Unlicense source; bundled dependencies have separate licenses; see included notices' },
     ffmpeg: { version: ffmpegVersion, sha256: ffmpeg.sha256, sizeBytes: ffmpeg.size, license: 'LGPL-compatible build; see included notice' },
   }
   await writeFile(path.join(destination, 'tools-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)

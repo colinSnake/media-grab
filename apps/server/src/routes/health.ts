@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import type { FastifyPluginAsync } from 'fastify'
 import type { HealthResponse } from '@mediagrab/shared'
@@ -7,7 +8,8 @@ import { maskSecret } from '../lib/logger.js'
 import type { Services } from '../services.js'
 import { resolveDownloadDir } from '../paths.js'
 
-const SERVER_VERSION = '0.1.0'
+// src/routes and the bundled dist/routes both sit under the core package.
+const { version: SERVER_VERSION } = createRequire(import.meta.url)('../../package.json') as { version: string }
 
 export interface HealthDeps {
   store: ConfigStore

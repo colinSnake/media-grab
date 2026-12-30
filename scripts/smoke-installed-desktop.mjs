@@ -1,4 +1,5 @@
 /** Start an installed desktop app/binary, not the Node core in the checkout. */
+import { verifyBaseResources } from './installer-layout.mjs'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { connect } from 'node:net'
@@ -158,6 +159,9 @@ try {
     throw new Error(`Packaged desktop did not start its local core: ${exit?.message ?? 'timeout'}\n${stderr}\n${diagnostics.join('\n')}`)
   }
   assert.equal(health.ok, true)
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(health.version, manifest.version, 'Installed core version differs from the checkout')
+  console.log(`Verified installed core version ${health.version}`)
   assert.equal(health.web.built, true)
   assert.equal(health.bili.db.ok, true)
   assert.equal(health.listen.host, '127.0.0.1')
@@ -166,6 +170,7 @@ try {
   assert.ok(dbPath.toLowerCase().startsWith(`${expectedDataRoot.toLowerCase()}${path.sep}`), `DB outside isolated app data: ${dbPath}`)
   const nodeExecutable = await bundledNodeExecutable(health.runtime.pid)
   assert.match(nodeExecutable, /[\\/]resources[\\/]core[\\/]node(?:\.exe)?$/i, `Core used host Node: ${nodeExecutable}`)
+  console.log('Installed base resources:', verifyBaseResources(path.dirname(path.dirname(nodeExecutable))))
   // The isolated-runtime check above tests FFmpeg/yt-dlp directly. A packaged
   // desktop must *not* expose config/account/tool routes to an unauthenticated
   // process such as this smoke harness.

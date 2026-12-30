@@ -21,6 +21,8 @@ concurrency:
 env:
   NODE_VERSION: '24.18.1'
   PNPM_VERSION: '10.32.0'
+  # The desktop repair runner uses CPU only. Avoid optional GPU downloads during install.
+  ONNXRUNTIME_NODE_INSTALL: 'skip'
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -31,6 +33,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
         with:
           version: ${{ env.PNPM_VERSION }}
@@ -39,8 +43,21 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Check pushed commit titles
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+        env:
+          MEDIAGRAB_PUSH_BEFORE: ${{ github.event.before }}
+        run: node scripts/check-repo.mjs --commit
       - run: node scripts/ci-release-tools.mjs check-version
       - run: pnpm typecheck
+      - name: Ensure FFmpeg and ffprobe are available for download regressions
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version
+          ffprobe -version
       - run: pnpm test
 
   build:
@@ -118,6 +135,16 @@ jobs:
       - run: pnpm prepare:desktop-runtime
       - run: pnpm prepare:release-tools
       - run: pnpm verify:desktop-runtime
+      - name: Reject local test inpainting model before packaging
+        run: node scripts/verify-no-test-inpainting-model.mjs
+      - name: Run Apple Silicon tests skipped by the Linux runner
+        if: matrix.target == 'darwin-arm64'
+        run: |
+          pnpm --filter @mediagrab/server exec vitest run src/upscale/tools.test.ts
+          node --test scripts/upscale-build.test.mjs
+      - name: Test desktop shell and core handshake
+        if: matrix.target == 'darwin-arm64'
+        run: cargo test --locked --lib --manifest-path apps/desktop/src-tauri/Cargo.toml
       - name: Build native installers
         run: pnpm --filter @mediagrab/desktop exec tauri build --bundles ${{ matrix.bundles }}
       - name: Remove hidden macOS volume icon file
