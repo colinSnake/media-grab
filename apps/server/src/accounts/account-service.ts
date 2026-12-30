@@ -42,6 +42,7 @@ function summary(account: AccountRecord): AccountSummary {
 }
 
 export class AccountService {
+  readonly #verifications = new Map<string, Promise<AccountSummary>>()
   readonly #repo: AccountRepository
   readonly #vault: CredentialVault
   readonly #http: BiliHttp
@@ -161,10 +162,9 @@ export class AccountService {
       return { ...verified, active: true }
     } catch (error) {
       this.#logger.warn({ accountId: id, error: error instanceof Error ? error.message : String(error) }, 'B站账号验证失败')
-      if (error instanceof ApiError && (error.kind === 'auth' || error.kind === 'invalid')) {
-        this.#vault.delete(id)
-        this.#repo.delete(id)
-      }
+      // This import created a new id. Never leave a failed, hidden replacement behind.
+      this.#vault.delete(id)
+      this.#repo.delete(id)
       throw error
     }
   }
@@ -177,7 +177,16 @@ export class AccountService {
     return { ...verified, active: true }
   }
 
-  async verify(id: string): Promise<AccountSummary> {
+  verify(id: string): Promise<AccountSummary> {
+    // Focus, the periodic settings refresh and a manual check can overlap.
+    const pending = this.#verifications.get(id)
+    if (pending) return pending
+    const verification = this.#verify(id).finally(() => this.#verifications.delete(id))
+    this.#verifications.set(id, verification)
+    return verification
+  }
+
+  async #verify(id: string): Promise<AccountSummary> {
     const account = this.#repo.get(id)
     if (!account) throw new ApiError('ACCOUNT_NOT_FOUND', '账号不存在', 'notFound', 404)
     const cookie = this.#vault.get(id)
@@ -185,20 +194,35 @@ export class AccountService {
       this.#repo.save({ ...account, status: 'needs-login', loggedIn: false, vip: false, updatedAt: Date.now() })
       throw new ApiError('ACCOUNT_CREDENTIAL_MISSING', '账号凭据不存在，请重新导入', 'auth', 403)
     }
-    const response = await this.#http.json(navSchema, BILI_NAV_URL, {
-      class: 'api',
-      referer: 'https://www.bilibili.com/',
-      acceptCodes: [0, -101],
-      headers: { Cookie: [this.#deviceCookieProvider(), cookie].filter(Boolean).join('; ') },
-      label: 'account:bili:verify',
-    })
-    // The settings background check may overlap deletion or activation of another account.
-    // Never resurrect a removed account or restore its old active flag.
-    const current = this.#repo.get(id)
-    if (!current || this.#vault.get(id) !== cookie) {
-      throw new ApiError('ACCOUNT_CREDENTIAL_MISSING', '账号凭据已清除，请重新导入', 'auth', 403)
+    const check = async () => {
+      const response = await this.#http.json(navSchema, BILI_NAV_URL, {
+        class: 'api',
+        referer: 'https://www.bilibili.com/',
+        acceptCodes: [0, -101],
+        headers: { Cookie: [this.#deviceCookieProvider(), cookie].filter(Boolean).join('; '), 'Cache-Control': 'no-cache' },
+        label: 'account:bili:verify',
+      })
+      const { code, data } = response.envelope
+      if ((code === 0) !== data.isLogin) {
+        throw new ApiError('ACCOUNT_VERIFICATION_INCONCLUSIVE', 'B站登录状态不一致，请稍后重新验证', 'network', 502)
+      }
+      return data
     }
-    const data = response.envelope.data
+    // A removal or account switch can happen while either request is in flight.
+    const getCurrent = () => {
+      const current = this.#repo.get(id)
+      if (!current || this.#vault.get(id) !== cookie) {
+        throw new ApiError('ACCOUNT_CREDENTIAL_MISSING', '账号凭据已清除，请重新导入', 'auth', 403)
+      }
+      return current
+    }
+    let data = await check()
+    // Only confirm a previously verified session. Errors never count as logout.
+    if (!data.isLogin && account.loggedIn) {
+      getCurrent()
+      data = await check()
+    }
+    const current = getCurrent()
     const loggedIn = data.isLogin
     const vip = loggedIn && (data.vipStatus ?? 0) > 0
     const next: AccountRecord = {

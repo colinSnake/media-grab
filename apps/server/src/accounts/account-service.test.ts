@@ -134,6 +134,114 @@ describe('expired account credentials', () => {
     db.close()
   })
 
+  it('preserves a verified account when a single anonymous response is followed by a valid session', async () => {
+    const responses = [NAV_LOGGED_IN, NAV_LOGGED_OUT, NAV_LOGGED_IN]
+    const { db, fake, service, vault } = setup(() => responses.shift())
+    try {
+      const account = await service.importBili('main', 'SESSDATA=valid')
+      await expect(service.verify(account.id)).resolves.toMatchObject({ loggedIn: true, active: true })
+      expect(fake.calls).toHaveLength(3)
+      expect(fake.calls[2]?.headers['cache-control']).toBe('no-cache')
+      expect(vault.get(account.id)).toBe('SESSDATA=valid')
+    } finally { db.close() }
+  })
+
+  it('shares overlapping checks and requires two explicit negatives to clear a verified session', async () => {
+    const responses = [NAV_LOGGED_IN, NAV_LOGGED_OUT, NAV_LOGGED_OUT]
+    const { db, fake, service, vault } = setup(() => responses.shift())
+    try {
+      const account = await service.importBili('main', 'SESSDATA=valid')
+      const attempts = [service.verify(account.id), service.verify(account.id), service.verify(account.id)]
+      const results = await Promise.allSettled(attempts)
+      for (const item of results) expect(item).toMatchObject({ status: 'rejected', reason: { code: 'ACCOUNT_NOT_LOGGED_IN' } })
+      expect(fake.calls).toHaveLength(3)
+      expect(vault.get(account.id)).toBeNull()
+      expect(service.cookieHeader()).toBeUndefined()
+    } finally { db.close() }
+  })
+
+  it('does not interpret a confirmation network error as another anonymous response', async () => {
+    const responses = [NAV_LOGGED_IN, NAV_LOGGED_OUT]
+    const { db, service, vault } = setup(() => {
+      if (!responses.length) throw new Error('network unavailable')
+      return responses.shift()
+    })
+    try {
+      const account = await service.importBili('main', 'SESSDATA=valid')
+      await expect(service.verify(account.id)).rejects.toMatchObject({ kind: 'network' })
+      expect(vault.get(account.id)).toBe('SESSDATA=valid')
+    } finally { db.close() }
+  })
+
+  it('never sends another verification after deletion during a negative response', async () => {
+    let remove = () => {}
+    const responses = [NAV_LOGGED_IN, NAV_LOGGED_OUT]
+    const { db, fake, service, repo } = setup(() => { remove(); return responses.shift() })
+    try {
+      const account = await service.importBili('main', 'SESSDATA=valid')
+      remove = () => service.remove(account.id)
+      await expect(service.verify(account.id)).rejects.toMatchObject({ code: 'ACCOUNT_CREDENTIAL_MISSING' })
+      expect(fake.calls).toHaveLength(2)
+      expect(repo.get(account.id)).toBeNull()
+    } finally { db.close() }
+  })
+
+  it.each([
+    { ...NAV_LOGGED_IN, code: -101 },
+    { ...NAV_LOGGED_OUT, code: 0 },
+  ])('keeps the previous session when code $code conflicts with the login flag', async (ambiguous) => {
+    const responses = [NAV_LOGGED_IN, NAV_LOGGED_OUT, ambiguous]
+    const { db, service, vault } = setup(() => responses.shift())
+    try {
+      const account = await service.importBili('main', 'SESSDATA=valid')
+      await expect(service.verify(account.id)).rejects.toMatchObject({ code: 'ACCOUNT_VERIFICATION_INCONCLUSIVE' })
+      expect(vault.get(account.id)).toBe('SESSDATA=valid')
+      expect(service.activeBili()?.loggedIn).toBe(true)
+    } finally { db.close() }
+  })
+
+  it('does not restore an account removed while the confirmation is pending', async () => {
+    const responses = [NAV_LOGGED_IN, NAV_LOGGED_OUT, NAV_LOGGED_IN]
+    let remove = () => {}
+    const { db, service, repo, vault } = setup(() => {
+      if (responses.length === 1) remove()
+      return responses.shift()
+    })
+    try {
+      const account = await service.importBili('main', 'SESSDATA=valid')
+      remove = () => service.remove(account.id)
+      await expect(service.verify(account.id)).rejects.toMatchObject({ code: 'ACCOUNT_CREDENTIAL_MISSING' })
+      expect(repo.get(account.id)).toBeNull()
+      expect(vault.get(account.id)).toBeNull()
+    } finally { db.close() }
+  })
+
+  it('rolls back only the new credential on a network failure during import', async () => {
+    let fail = false
+    const { db, service, repo, vault } = setup(() => {
+      if (fail) throw new Error('network unavailable')
+      return NAV_LOGGED_IN
+    })
+    try {
+      const account = await service.importBili('main', 'SESSDATA=valid')
+      const save = vi.spyOn(vault, 'set')
+      fail = true
+      await expect(service.importBili('replacement', 'SESSDATA=other')).rejects.toMatchObject({ kind: 'network' })
+      expect(vault.get(save.mock.calls[0]![0])).toBeNull()
+      expect(repo.list().map(a => a.id)).toEqual([account.id])
+      expect(service.cookieHeader()).toBe('SESSDATA=valid')
+    } finally { db.close() }
+  })
+
+  it('rejects an unauthenticated first import without an additional request', async () => {
+    const { db, service, fake, repo } = setup(NAV_LOGGED_OUT)
+    try {
+      await expect(service.importBili('bad', 'SESSDATA=bad')).rejects.toMatchObject({ code: 'ACCOUNT_NOT_LOGGED_IN' })
+      expect(fake.calls).toHaveLength(1)
+      expect(repo.list()).toEqual([])
+    } finally { db.close() }
+  })
+
   it('clears expired Bilibili credentials and prevents their reappearance in account summaries', async () => {
     let response = NAV_LOGGED_IN as unknown
     const { db, vault, service } = setup(() => response)
