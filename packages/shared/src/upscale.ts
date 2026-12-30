@@ -28,6 +28,15 @@ export const upscaleImageFileNameSchema = fileNameSchema('png')
 export const upscaleKindSchema = z.enum(['video', 'image'])
 export type UpscaleKind = z.infer<typeof upscaleKindSchema>
 
+const selectionSchema = z.object({ path: z.string().min(1).max(4096), proof: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
+export const upscaleGrantSchema = z.object({
+  input: selectionSchema, directory: selectionSchema, kind: upscaleKindSchema.default('video'),
+}).strict()
+export type UpscaleSelection = z.infer<typeof selectionSchema>
+export type UpscaleGrant = z.infer<typeof upscaleGrantSchema>
+export interface UpscalePreview { grant: string; kind: UpscaleKind; media: UpscaleMedia }
+export interface UpscaleTaskList { tasks: UpscaleTask[]; storageReason?: string }
+
 export const repairStrokesSchema = z.array(z.object({
   radius: z.number().finite().min(0.001).max(0.15),
   points: z.array(z.object({ x: z.number().finite().min(0).max(1), y: z.number().finite().min(0).max(1) }).strict()).min(1).max(256),

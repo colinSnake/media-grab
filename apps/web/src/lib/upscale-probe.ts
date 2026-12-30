@@ -1,8 +1,5 @@
-import type { UpscaleKind, UpscaleMedia } from '@mediagrab/shared'
-import type { UpscaleSelection } from '../native'
+import type { UpscaleGrant as Selection, UpscalePreview } from '@mediagrab/shared'
 
-export interface UpscalePreview { grant: string; kind: UpscaleKind; media: UpscaleMedia }
-type Selection = { input: UpscaleSelection; directory: UpscaleSelection; kind: UpscaleKind }
 const selectionKey = ({ input, directory, kind }: Selection) => JSON.stringify([kind, input.path, input.proof, directory.path, directory.proof])
 
 /** Share in-flight checks and renew before the core's ten-minute grant expiry. */

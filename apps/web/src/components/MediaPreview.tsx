@@ -2,7 +2,7 @@ import { ArrowDownToLine, Check, FileVideo2, Image as ImageIcon, Maximize2, Musi
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { platformLabel, type PublicMediaParseResult, type ParseResult, type Platform, type QualityAvailability } from '@mediagrab/shared'
-import { apiUrl } from '../api'
+import { coverProxyUrl } from '../api'
 import { PlatformLogo } from './PlatformLogo'
 
 interface MediaPreviewProps {
@@ -26,10 +26,6 @@ function formatDuration(seconds: number): string {
 
 function qualityLabel(item: QualityAvailability): string {
   return item.label.replace('（', ' · ').replace('）', '')
-}
-
-function coverProxyUrl(cover: string): string {
-  return apiUrl(cover.startsWith('/api/cover?ref=') ? cover : `/api/cover?url=${encodeURIComponent(cover)}`)
 }
 
 function MediaField({ label, children, wide = false }: { label: string; children: ReactNode; wide?: boolean }) {

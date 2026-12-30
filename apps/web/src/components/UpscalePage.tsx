@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { AlertTriangle, Check, LoaderCircle, Monitor, Play, RotateCw, Sparkles, Trash2, Undo2 } from 'lucide-react'
-import { upscaleFileNameSchema, upscaleImageFileNameSchema, type RepairStrokes, type UpscaleKind, type UpscaleMedia, type UpscaleTask } from '@mediagrab/shared'
-import { fetchWithCoreAuth, RequestError, request } from '../api'
-import { chooseUpscalePath, isDesktop, openDownloadFile, type UpscaleSelection } from '../native'
+import { upscaleFileNameSchema, upscaleImageFileNameSchema, type UpscaleSelection, type UpscalePreview, type RepairStrokes, type UpscaleKind, type UpscaleMedia, type UpscaleTask } from '@mediagrab/shared'
+import { RequestError, upscaleApi } from '../api'
+import { chooseUpscalePath, isDesktop, openDownloadFile } from '../native'
 import { UpscalePathPicker } from './UpscalePathPicker'
 import { UpscaleTaskCard } from './UpscaleTaskCard'
 import { UpscaleTaskFilter, type UpscaleTaskFilterValue } from './UpscaleTaskFilter'
 import { useUpscaleEngine } from './UpscaleEngineProvider'
-import { UpscaleProbeLoader, type UpscalePreview } from '../lib/upscale-probe'
+import { UpscaleProbeLoader } from '../lib/upscale-probe'
 import { RepairPreviewRequests, repairResponseError } from '../lib/repair-preview'
 import './upscale.css'
 
@@ -45,7 +45,7 @@ export function UpscalePage() {
   const [queueBusy, setQueueBusy] = useState(false)
   const [probeError, setProbeError] = useState('')
   const [probeRevision, setProbeRevision] = useState(0)
-  const [probeLoader] = useState(() => new UpscaleProbeLoader((selection) => request<UpscalePreview>('/api/upscale/grants', { method: 'POST', body: JSON.stringify(selection) })))
+  const [probeLoader] = useState(() => new UpscaleProbeLoader(upscaleApi.grant))
   const starting = useRef(false)
   const [localStorageReason, setLocalStorageReason] = useState('')
   const [runtimeStorageReason, setRuntimeStorageReason] = useState('')
@@ -66,7 +66,7 @@ export function UpscalePage() {
     let timer: ReturnType<typeof setTimeout>
     const poll = async () => {
       try {
-        const result = await request<{ tasks: UpscaleTask[]; storageReason?: string }>('/api/upscale/tasks')
+        const result = await upscaleApi.list()
         if (!stopped) { setTasks(result.tasks.filter((task) => !removedIds.current.has(task.id))); setRuntimeStorageReason(result.storageReason ?? '') }
       } catch (e) { if (!stopped) setError((e as Error).message) }
       if (!stopped) timer = setTimeout(() => void poll(), 1000)
@@ -91,7 +91,7 @@ export function UpscalePage() {
     setSourcePreviewUrl(''); setRepairError('')
     if (!preview || kind !== 'image' || !repairEnabled) return
     const controller = new AbortController()
-    void fetchWithCoreAuth(`/api/upscale/grants/${encodeURIComponent(preview.grant)}/thumbnail`, controller.signal).then(async (response) => {
+    void upscaleApi.thumbnail(preview.grant, controller.signal).then(async (response) => {
       if (!response.ok) throw new Error('无法加载图片预览，请重新选择图片')
       const url = URL.createObjectURL(await response.blob())
       if (current) setSourcePreviewUrl(url); else URL.revokeObjectURL(url)
@@ -188,7 +188,7 @@ export function UpscalePage() {
       // Grants are single-use, including requests whose network response is lost.
       // Keep the checked media visible; a subsequent submission will check again.
       probeLoader.invalidate()
-      const task = await request<UpscaleTask>('/api/upscale/tasks', { method: 'POST', body: JSON.stringify({ grant: checked.grant, kind, fileName: parsed.data, ...(repairEnabled ? { repair: strokes } : {}) }) })
+      const task = await upscaleApi.create({ grant: checked.grant, kind, fileName: parsed.data, ...(repairEnabled ? { repair: strokes } : {}) })
       setTasks((old) => [task, ...old.filter((t) => t.id !== task.id)])
       setInput(null); setDirectory(null); setName(''); setPreview(null); setProbeError(''); setRepairPreviewUrl(''); setRepairEnabled(false); clearStrokes()
     } catch (e) {
@@ -227,7 +227,7 @@ export function UpscalePage() {
       const checked = probeLoader.peek(selection) ?? await probeLoader.prepare(selection)
       if (!ticket.current()) return
       setPreview(checked)
-      const response = await fetchWithCoreAuth(`/api/upscale/grants/${encodeURIComponent(checked.grant)}/repair-preview`, ticket.signal, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ strokes }) })
+      const response = await upscaleApi.repairPreview(checked.grant, strokes, ticket.signal)
       if (!response.ok) throw await repairResponseError(response)
       const blob = await response.blob()
       if (ticket.current()) setRepairPreviewUrl(URL.createObjectURL(blob))
@@ -275,11 +275,11 @@ export function UpscalePage() {
         {visibleTasks.length === 0 && <div className="upscale-empty"><Monitor /><strong>{tasks.length === 0 ? '暂无超分任务' : '暂无符合条件的任务'}</strong><p>{tasks.length === 0 ? '发起超分后，处理进度和成片会显示在这里。' : '切换任务状态查看其他记录。'}</p></div>}
         {visibleTasks.map((task) => <UpscaleTaskCard key={task.id} task={task} busy={queueBusy}
           onRemove={(item) => void perform(async () => {
-            await request<void>(`/api/upscale/tasks/${item.id}`, { method: 'DELETE' })
+            await upscaleApi.remove(item.id)
             removedIds.current.add(item.id)
             setTasks((old) => old.filter((task) => task.id !== item.id))
           })}
-          onCancel={(item) => void perform(async () => { await request(`/api/upscale/tasks/${item.id}/cancel`, { method: 'POST' }) })}
+          onCancel={(item) => void perform(async () => { await upscaleApi.cancel(item.id) })}
           onOpen={(item) => void perform(async () => { if (!item.result) return; const parts = item.result.path.split('/'); const file = parts.pop()!; await openDownloadFile(parts.join('/'), file) })}
         />)}
         </div>

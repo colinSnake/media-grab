@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import type {
+  UpscalePreview, UpscaleGrant, UpscaleTask, UpscaleTaskList, UpscaleCreate, UpscaleCapability, RepairStrokes,
   AppConfig,
   AccountListResponse,
   AccountSummary,
@@ -14,7 +15,6 @@ import type {
   CookieStatus,
 } from '@mediagrab/shared'
 
-/** M1 起 /api/health 的响应类型由 shared 提供，前后端共用同一份定义（NFR-07） */
 export type { HealthResponse }
 
 export function getAccounts(): Promise<AccountListResponse> {
@@ -213,4 +213,38 @@ export function retryTask(id: string): Promise<TaskSnapshot> {
 
 export function removeTask(id: string): Promise<void> {
   return request<void>(`/api/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+export function coverProxyUrl(cover: string): string {
+  return apiUrl(cover.startsWith('/api/cover?ref=') ? cover : `/api/cover?url=${encodeURIComponent(cover)}`)
+}
+
+function taskFileUrl(id: string, kind?: 'video' | 'audio' | 'image'): string {
+  return `/api/tasks/${encodeURIComponent(id)}/file${kind ? `?kind=${kind}` : ''}`
+}
+
+export function fetchTaskFile(id: string, kind?: 'video' | 'audio' | 'image') {
+  return fetchWithCoreAuth(taskFileUrl(id, kind))
+}
+
+export function getUpscaleCapability() {
+  return request<UpscaleCapability>('/api/upscale/capability')
+}
+
+const upscaleTaskPath = (id: string) => `/api/upscale/tasks/${encodeURIComponent(id)}`
+const grantPath = (id: string) => `/api/upscale/grants/${encodeURIComponent(id)}`
+
+export const upscaleApi = {
+  grant: (selection: UpscaleGrant) => request<UpscalePreview>('/api/upscale/grants', { method: 'POST', body: JSON.stringify(selection) }),
+  list: () => request<UpscaleTaskList>('/api/upscale/tasks'),
+  thumbnail: (grant: string, signal: AbortSignal) => fetchWithCoreAuth(`${grantPath(grant)}/thumbnail`, signal),
+  cover: (id: string, signal: AbortSignal) => fetchWithCoreAuth(`${upscaleTaskPath(id)}/thumbnail`, signal),
+  create: (payload: UpscaleCreate) => request<UpscaleTask>('/api/upscale/tasks', { method: 'POST', body: JSON.stringify(payload) }),
+  repairPreview: (grant: string, strokes: RepairStrokes, signal: AbortSignal) =>
+    fetchWithCoreAuth(`${grantPath(grant)}/repair-preview`, signal, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ strokes }),
+    }),
+  retry: (id: string) => request<UpscaleTask>(`${upscaleTaskPath(id)}/retry`, { method: 'POST' }),
+  remove: (id: string) => request<void>(upscaleTaskPath(id), { method: 'DELETE' }),
+  cancel: (id: string) => request<UpscaleTask>(`${upscaleTaskPath(id)}/cancel`, { method: 'POST' }),
 }

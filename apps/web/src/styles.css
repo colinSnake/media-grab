@@ -96,7 +96,7 @@
   --purple: #7454dc;
   --blue: #3478cb;
   --gradient: linear-gradient(112deg, #8062e8 0%, #695fd5 48%, #4a8bd2 100%);
-  --green: #198765;
+  --green: #147958;
   --red: #c64f69;
   --amber: #a56a08;
   --control: #f6f6f9;
@@ -122,6 +122,7 @@
   --hero-planet-shine: rgba(255,255,255,.82);
   --hero-planet-detail: rgba(238,244,255,.72);
   --hero-satellite: #3478cb;
+  --youtube-icon: #d9002b;
   --text-strong: #252936;
   --text-soft: #536078;
   --text-muted: #626a79;
@@ -567,7 +568,7 @@ svg { width: 17px; height: 17px; flex: 0 0 auto; stroke-width: 1.8; }
 .account-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .account-section-heading > div { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .account-section-heading .auth-status { color: var(--text-subtle); font-size: 10px; line-height: 1.4; }
-.account-section-heading .auth-status.success { color: var(--green, #45b887); }
+.account-section-heading .auth-status.success { color: var(--green); }
 .account-section-heading .auth-status.failed { color: var(--red); }
 .account-section-heading h3 { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--text-strong); font: 700 16px 'Manrope', sans-serif; }
 .account-section-heading h3 svg { width: 14px; height: 14px; color: var(--icon-accent); }
@@ -784,7 +785,7 @@ svg { width: 17px; height: 17px; flex: 0 0 auto; stroke-width: 1.8; }
 :root[data-theme='light'] .detected-badge.rednote { color: var(--red); }
 :root[data-theme='light'] .detected-badge.xiaohongshu { color: var(--red); }
 :root[data-theme='light'] .mini-platform.youtube,
-:root[data-theme='light'] .detected-badge.youtube { color: #d9002b; }
+:root[data-theme='light'] .detected-badge.youtube { color: var(--youtube-icon); }
 :root[data-theme='light'] .hero-platform.douyin .platform-logo { color: #111318; }
 
 @media (max-width: 1050px) {

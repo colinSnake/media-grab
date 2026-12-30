@@ -1,3 +1,4 @@
+import type { UpscaleSelection } from '@mediagrab/shared'
 import { invoke } from '@tauri-apps/api/core'
 
 export function isDesktop(): boolean {
@@ -21,7 +22,6 @@ export async function openDownloadFile(directory: string, fileName: string): Pro
   await invoke('open_download_file', { directory, fileName })
 }
 
-export interface UpscaleSelection { path: string; proof: string }
 export async function chooseUpscalePath(kind: 'input' | 'image' | 'directory'): Promise<UpscaleSelection | null> {
   if (!isDesktop()) throw new Error('请在 MediaGrab 桌面版选择本地文件')
   return invoke<UpscaleSelection | null>('choose_upscale_path', { kind })

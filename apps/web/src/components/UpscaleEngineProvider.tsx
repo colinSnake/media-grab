@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { UpscaleCapability } from '@mediagrab/shared'
-import { request } from '../api'
+import { getUpscaleCapability } from '../api'
 import { isDesktop } from '../native'
 import { UpscaleEngineStatus } from './UpscaleEngineStatus'
 
@@ -21,7 +21,7 @@ export function UpscaleEngineProvider({ connection = 'ready', children }: {
     setCapability(null); setError('')
     if (!isDesktop()) { setError('本地超分仅供已验证的 macOS Apple Silicon 桌面会话使用。'); return }
     if (connection !== 'ready') return
-    void request<UpscaleCapability>('/api/upscale/capability').then((value) => {
+    void getUpscaleCapability().then((value) => {
       if (current === generation.current) setCapability(value)
     }).catch((cause: unknown) => {
       if (current === generation.current) setError(cause instanceof Error ? cause.message : String(cause))

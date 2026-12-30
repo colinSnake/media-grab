@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { FileVideo2, Image as ImageIcon } from 'lucide-react'
 import type { UpscaleKind } from '@mediagrab/shared'
-import { fetchWithCoreAuth } from '../api'
+import { upscaleApi } from '../api'
 
 export function UpscaleTaskCover({ taskId, kind = 'video', children }: { taskId: string; kind?: UpscaleKind; children: ReactNode }) {
   const element = useRef<HTMLDivElement>(null)
@@ -20,7 +20,7 @@ export function UpscaleTaskCover({ taskId, kind = 'video', children }: { taskId:
     let disposed = false, url = ''
     const controller = new AbortController()
     setSource('')
-    void fetchWithCoreAuth(`/api/upscale/tasks/${encodeURIComponent(taskId)}/thumbnail`, controller.signal).then(async (response) => {
+    void upscaleApi.cover(taskId, controller.signal).then(async (response) => {
       if (!response.ok || !response.headers.get('Content-Type')?.startsWith('image/png')) return
       const image = await response.blob()
       if (disposed || image.size > 512 * 1024) return

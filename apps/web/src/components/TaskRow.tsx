@@ -23,7 +23,7 @@ import {
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { platformLabel, qualityMeta, taskProgress, type TaskSnapshot } from '@mediagrab/shared'
-import { fetchWithCoreAuth } from '../api'
+import { fetchTaskFile } from '../api'
 import { isDesktop, openDownloadFile } from '../native'
 import { PlatformLogo } from './PlatformLogo'
 import { TaskIconButton, TaskIconTooltip } from './TaskIconTooltip'
@@ -45,10 +45,6 @@ function taskStatusLabel(status: TaskSnapshot['status']): string {
     stopped: '已停止',
   }
   return labels[status]
-}
-
-function taskFileUrl(id: string, kind?: 'video' | 'audio' | 'image'): string {
-  return `/api/tasks/${encodeURIComponent(id)}/file${kind ? `?kind=${kind}` : ''}`
 }
 
 function formatBytes(bytes: number): string {
@@ -163,7 +159,7 @@ export function TaskRow({ task, variant = 'detail', selected = false, isHistory 
           await openDownloadFile(directory, target.fileName)
           continue
         }
-        const response = await fetchWithCoreAuth(taskFileUrl(task.id, kind))
+        const response = await fetchTaskFile(task.id, kind)
         if (!response.ok) {
           const data = await response.json().catch(() => null) as { error?: { code?: string; message?: string } } | null
           throw new Error(response.status === 404 && data?.error?.code === 'FILE_NOT_FOUND'

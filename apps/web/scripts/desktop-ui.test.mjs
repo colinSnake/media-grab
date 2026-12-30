@@ -277,3 +277,41 @@ test('upscale task polling exposes live output-storage blocking without auto-ret
   const poll = source.slice(source.indexOf('const poll = async'), source.indexOf('void poll()'))
   assert.doesNotMatch(poll, /retryEngine|capability|重新检查/)
 })
+
+test('typed media client preserves native grants, IDs, cancellation and file responses', async t => {
+  const { upscaleApi, coverProxyUrl, fetchTaskFile, getUpscaleCapability } = await vite.ssrLoadModule('/src/api.ts')
+  const calls = []
+  const original = globalThis.fetch
+  t.after(() => { globalThis.fetch = original })
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, method: init.method ?? 'GET', body: init.body && JSON.parse(init.body), signal: init.signal })
+    return init.method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json({ tasks: [], storageReason: 'full' })
+  }
+  const grant = { input: { path: 'a', proof: 'signed' }, directory: { path: 'b', proof: 'signed' }, kind: 'image' }
+  const task = { fileName: 'a.png', grant: 'ticket', kind: 'image' }
+  const signal = new AbortController().signal
+  await getUpscaleCapability()
+  await upscaleApi.grant(grant)
+  assert.equal((await upscaleApi.list()).storageReason, 'full')
+  await upscaleApi.create(task)
+  await upscaleApi.thumbnail('a/b', signal)
+  await upscaleApi.cover('a/b', signal)
+  await upscaleApi.repairPreview('a/b', [], signal)
+  await upscaleApi.cancel('a/b')
+  await upscaleApi.retry('a/b')
+  await upscaleApi.remove('a/b')
+  assert.ok((await fetchTaskFile('a/b', 'audio')) instanceof Response)
+  assert.equal(coverProxyUrl('/api/cover?ref=opaque'), '/api/cover?ref=opaque')
+  assert.deepEqual(calls.map(c => [c.method, c.url]), [
+    ['GET', '/api/upscale/capability'], ['POST', '/api/upscale/grants'],
+    ['GET', '/api/upscale/tasks'], ['POST', '/api/upscale/tasks'],
+    ['GET', '/api/upscale/grants/a%2Fb/thumbnail'], ['GET', '/api/upscale/tasks/a%2Fb/thumbnail'],
+    ['POST', '/api/upscale/grants/a%2Fb/repair-preview'], ['POST', '/api/upscale/tasks/a%2Fb/cancel'],
+    ['POST', '/api/upscale/tasks/a%2Fb/retry'], ['DELETE', '/api/upscale/tasks/a%2Fb'],
+    ['GET', '/api/tasks/a%2Fb/file?kind=audio'],
+  ])
+  assert.deepEqual(calls[1].body, grant)
+  assert.deepEqual(calls[3].body, task)
+  assert.deepEqual(calls[6].body, { strokes: [] })
+  for (const call of calls.slice(4, 7)) assert.equal(call.signal, signal)
+})
