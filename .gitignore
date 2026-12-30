@@ -37,6 +37,10 @@ apps/desktop/src-tauri/resources/inpainting/*
 *.db-shm
 data/
 credentials/
+task-sources/
+.credentials.key
+credentials.vault
+credentials.vault.*.tmp
 cookies*
 secrets/
 

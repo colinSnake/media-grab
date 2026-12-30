@@ -5,6 +5,7 @@ import fastifyStatic from '@fastify/static'
 import fastifyCors from '@fastify/cors'
 import Fastify, { type FastifyInstance } from 'fastify'
 import type { AppConfig } from '@mediagrab/shared'
+import { publicMessage } from './download/task-source.js'
 import { httpStatusOf, toApiErrorBody } from './lib/errors.js'
 import { corsOrigins, isAllowedHost, isAllowedOrigin } from './lib/local-access.js'
 import { CORE_NONCE_HEADER, CORE_PROOF_HEADER, CORE_TOKEN_HEADER, coreProof, isPermittedMediaQuery, matchesCoreToken } from './lib/core-auth.js'
@@ -55,8 +56,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   // 表现为 500 + Fastify 自己的响应结构（本项目实测踩到过）。
   app.setErrorHandler((err, req, reply) => {
     const status = httpStatusOf(err)
-    if (status >= 500) req.log.error({ err }, '请求处理失败')
-    return reply.status(status).type('application/json').send(toApiErrorBody(err))
+    const body = toApiErrorBody(err)
+    body.error.message = publicMessage(body.error.message)
+    if (status >= 500) req.log.error({ code: body.error.code, status }, '请求处理失败')
+    return reply.status(status).type('application/json').send(body)
   })
 
   app.addHook('onRequest', async (req, reply) => {
@@ -158,7 +161,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
         return reply.status(404).type('application/json').send({
           error: {
             code: 'NOT_FOUND',
-            message: `接口不存在: ${req.url}`,
+            message: `接口不存在: ${req.url.split('?', 1)[0]}`,
             kind: 'notFound',
             retryable: false,
           },

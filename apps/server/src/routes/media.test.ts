@@ -50,3 +50,21 @@ describe('public media parse response', () => {
     }
   })
 })
+
+it('does not echo private share data through the input, fallback id or unexpected fields', async () => {
+  const app = Fastify()
+  const input = 'https://www.xiaohongshu.com/explore/1?xsec_token=private-value'
+  const parse = async () => ({
+    input, platform: 'xiaohongshu', id: input, title: input, authorName: 'a', cover: '', durationSec: 1,
+    unexpected: 'private-value', streams: [{ id: 'f', kind: 'video', label: 'video', unexpected: 'private-value' }],
+    capabilities: { video: true, audio: false, image: false, download: true },
+  })
+  try {
+    await app.register(mediaRoutes, { services: { media: { parse } } as never })
+    const response = await app.inject({ method: 'POST', url: '/api/media/parse', payload: { input } })
+    expect(response.statusCode).toBe(200)
+    expect(response.body).not.toContain('private-value')
+    expect(response.json().input).toBe(input.split('?')[0])
+    expect(response.json().streams[0].id).toBe('f')
+  } finally { await app.close() }
+})

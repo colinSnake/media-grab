@@ -42,7 +42,8 @@
     "check:storage": "node scripts/check-build-storage.mjs",
     "check:repo": "node scripts/check-repo.mjs",
     "check:staged": "node scripts/check-repo.mjs --staged",
-    "check:sizes": "node scripts/check-repo.mjs --sizes"
+    "check:sizes": "node scripts/check-repo.mjs --sizes",
+    "test:download:live": "pnpm build:shared && pnpm build:server && node scripts/smoke-download-lifecycle.mjs"
   },
   "devDependencies": {
     "postcss": "8.5.30",

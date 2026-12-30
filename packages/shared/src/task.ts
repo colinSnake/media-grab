@@ -36,8 +36,6 @@ export const taskSnapshotSchema = z.object({
   streamId: z.string().min(1).optional(),
   /** 用户选择的清晰度/资源标签，供队列与历史记录展示。 */
   qualityLabel: z.string().min(1).optional(),
-  /** 来源 + 输出配置的稳定去重键。旧任务没有此字段时由 taskDedupeKey 回退计算。 */
-  dedupeKey: z.string().min(1).optional(),
   title: z.string().default(''),
   status: taskStatusSchema,
   phase: taskPhaseSchema,

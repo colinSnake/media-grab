@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { UpscaleService } from './upscale/service.js'
 import { platformCatalog, type AppConfig, type ExtractorPlatform } from '@mediagrab/shared'
 import { BiliClient } from './bili/client.js'
@@ -114,7 +115,11 @@ export function createServices(options: CreateServicesOptions): Services {
     logger,
     cookieProviders: Object.fromEntries(extractorPlatforms.map(({ platform }) => [platform, () => accountService.cookie(platform)])) as Partial<Record<ExtractorPlatform, () => string | undefined>>,
   })
+  // Keep signed links outside the public SQLite snapshots and the account vault.
+  let sourceVault: CredentialVault | undefined
   const downloads = new TaskService({
+    sourceVault: () => sourceVault ??= db.file === ':memory:' ? CredentialVault.inMemory()
+      : new CredentialVault(path.join(path.dirname(db.file), 'task-sources')),
     repo: tasks,
     platforms,
     media,

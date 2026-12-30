@@ -1,4 +1,4 @@
-import { access, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { access, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { execFileSync, spawnSync } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
@@ -51,6 +51,36 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 }
 
 describe('TaskService task identity', () => {
+  it('queues a preview without extraction and refuses to download a vanished format', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'mg-preview-'))
+    const input = 'https://www.douyin.com/video/12345'
+    const metadata = { id: 'a', kind: 'video', combined: true, label: '720P', available: true }
+    const parse = vi.fn()
+    const fetchImpl = vi.fn()
+    const streamsForDownload = vi.fn(async () => [{ ...metadata, id: 'b', label: '480P' }])
+    const media = { parse, streamsForDownload, recentSelection: () => ({
+      platform: 'douyin', input, id: '12345', title: 'preview', streams: [metadata],
+    }) }
+    const service = new TaskService({
+      repo: new FakeTaskRepository() as never, platforms: {} as never, media: media as never,
+      dataDir: root, config: { get: () => ({ savePath: root, downloadPoolSize: 1 }) } as never, fetchImpl,
+    })
+    try {
+      const { task } = await service.create({ start: false, platform: 'douyin', input, mode: 'video', title: '', streamId: 'a' })
+      expect(task.qualityLabel).toBe('720P')
+      expect(parse).not.toHaveBeenCalled()
+      expect(streamsForDownload).not.toHaveBeenCalled()
+      service.start(task.id)
+      await waitFor(() => service.get(task.id)?.status === 'fail')
+      expect(streamsForDownload).toHaveBeenCalledOnce()
+      expect(streamsForDownload).toHaveBeenCalledWith(expect.objectContaining({ streamId: 'a' }))
+      expect(service.get(task.id)?.error).toContain('重新解析')
+      expect(fetchImpl).not.toHaveBeenCalled()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('records transfer statistics only after an explicit start and clears them on retry', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'mediagrab-download-stats-'))
     const repo = new FakeTaskRepository()
@@ -132,6 +162,47 @@ describe('TaskService task identity', () => {
       expect(fetchImpl).toHaveBeenCalledTimes(2)
     } finally {
       unsubscribe()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each([false, true])('coalesces burst writes and flushes the trailing bytes on completion or failure (failure=%s)', async (fail) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'mg-coalesce-'))
+    const input = 'https://www.douyin.com/video/123456789'
+    const progress: TaskSnapshot[] = []
+    const media = { parse: async () => ({ platform: 'douyin', input, id: '123456789', title: 'test',
+      streams: [{ id: 'v', kind: 'video', combined: false, label: '720P', url: 'https://example.com/v', backupUrls: [], available: true }],
+    }) }
+    let count = 0
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    const service = new TaskService({
+      repo: new FakeTaskRepository() as never, platforms: {} as never, media: media as never,
+      dataDir: root, config: { get: () => ({ savePath: root, downloadPoolSize: 1 }) } as never,
+      fetchImpl: async () => new Response(new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (count === 64) {
+            if (fail) controller.error(new Error('interrupted'))
+            else controller.close()
+          } else {
+            ++count
+            if (count === 32) now.mockReturnValue(1250)
+            controller.enqueue(Uint8Array.of(count))
+          }
+        },
+      }, { highWaterMark: 0 }), { headers: { 'content-length': fail ? '100' : '64' } }),
+    })
+    service.subscribe(e => {
+      if (e.type === 'task-update' && e.task.phase === 'video' && e.task.downloadedBytes > 0 && e.task.status === 'downloading') progress.push(e.task)
+    })
+    try {
+      const { task } = await service.create({ start: false, platform: 'douyin', input, mode: 'video', title: 'burst' })
+      service.start(task.id)
+      await waitFor(() => service.get(task.id)?.status === (fail ? 'fail' : 'success'))
+      expect(progress.map(t => t.downloadedBytes)).toEqual([1, 32, 64])
+      expect(service.get(task.id)).toMatchObject({ downloadedBytes: 64, totalBytes: fail ? 100 : 64, transferDurationMs: 250 })
+      if (!fail) expect((await readFile(path.join(root, 'burst.mp4'))).length).toBe(64)
+    } finally {
+      now.mockRestore()
       await rm(root, { recursive: true, force: true })
     }
   })
@@ -259,7 +330,7 @@ describe('TaskService task identity', () => {
     expect(result.task.qualityLabel).toBe('720P 30fps')
   })
 
-  it('skips unavailable generic streams when the request selects one', async () => {
+  it('rejects lost or restricted selections at creation and only defaults when the caller omitted the stream', async () => {
     const media: MediaParseResult = {
       platform: 'douyin', input: 'https://example.com/video/unavailable', id: 'unavailable', title: 'test', authorName: '', cover: '', durationSec: 1,
       streams: [
@@ -268,9 +339,99 @@ describe('TaskService task identity', () => {
       ],
       itemCount: 1, capabilities: { video: true, audio: true, image: false, download: true },
     }
-    const result = await service({ media }).create({ platform: 'douyin', input: media.input, streamId: 'restricted', mode: 'video', title: media.title })
+    const downloads = service({ media })
+    const request = { start: false, platform: 'douyin' as const, input: media.input, mode: 'video' as const, title: media.title }
+    for (const streamId of ['restricted', 'missing']) {
+      await expect(downloads.create({ ...request, streamId })).rejects.toMatchObject({ code: 'SELECTED_STREAM_UNAVAILABLE', httpStatus: 409 })
+    }
+    await expect(downloads.create({ ...request, streamId: 'available', qualityLabel: '1080P' }))
+      .rejects.toMatchObject({ code: 'SELECTED_STREAM_UNAVAILABLE' })
+    expect(downloads.list()).toEqual([])
+    const result = await downloads.create(request)
     expect(result.task.streamId).toBe('available')
     expect(result.task.qualityLabel).toBe('720P')
+  })
+
+  it('keeps Bilibili qn on start and retry, even if only a lower quality is available', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'mediagrab-qn-'))
+    const stream = { id: 'video:64', kind: 'video', label: '720P', url: 'https://example.com/low', available: true, backupUrls: [] }
+    const streams = [stream]
+    const fetchImpl = vi.fn(async () => new Response('high'))
+    const downloads = new TaskService({
+      repo: new FakeTaskRepository() as never, platforms: {} as never, dataDir: root,
+      media: { streamsForDownload: async () => streams } as never,
+      config: { get: () => ({ savePath: root, downloadPoolSize: 1 }) } as never, fetchImpl,
+    })
+    try {
+      const { task } = await downloads.create({ start: false, bvid: 'BV1GJ411x7h7', cid: 1, mode: 'video', qn: 80, title: 'clip' })
+      downloads.start(task.id)
+      await waitFor(() => ['success', 'fail'].includes(downloads.get(task.id)?.status ?? ''))
+      expect(downloads.get(task.id)).toMatchObject({ status: 'fail', qn: 80, error: expect.stringContaining('重新解析') })
+      downloads.retry(task.id)
+      await waitFor(() => downloads.get(task.id)?.status === 'fail')
+      expect(fetchImpl).not.toHaveBeenCalled()
+      streams.push({ ...stream, id: 'video:80', label: '1080P', url: 'https://example.com/high' })
+      downloads.retry(task.id)
+      await waitFor(() => downloads.get(task.id)?.status === 'success')
+      expect(fetchImpl).toHaveBeenCalledWith('https://example.com/high', expect.anything())
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['missing', 'restricted', 'changed label', 'wrong kind'])('rejects a queued extractor selection with %s before transfer', async (change) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'mediagrab-stream-'))
+    const chosen = { id: '137', kind: 'video', label: '1080P', url: 'https://example.com/high', available: true, backupUrls: [] }
+    const other = { ...chosen, id: '136', label: '720P', url: 'https://example.com/low' }
+    const input = 'https://www.youtube.com/watch?v=abcdefghijk'
+    const fetchImpl = vi.fn(async () => new Response('wrong stream'))
+    const downloads = new TaskService({
+      repo: new FakeTaskRepository() as never, platforms: {} as never, dataDir: root,
+      media: {
+        parse: async () => ({ id: 'abcdefghijk', platform: 'youtube', input, streams: [chosen, other] }),
+        streamsForDownload: async () => change === 'missing' ? [other] : [other, {
+          ...chosen, available: change !== 'restricted', kind: change === 'wrong kind' ? 'audio' : 'video',
+          label: change === 'changed label' ? '480P' : chosen.label,
+        }],
+      } as never,
+      config: { get: () => ({ savePath: root, downloadPoolSize: 1 }) } as never, fetchImpl,
+    })
+    try {
+      const { task } = await downloads.create({ start: false, platform: 'youtube', input, streamId: chosen.id, mode: 'video', title: 'clip' })
+      downloads.start(task.id)
+      await waitFor(() => ['success', 'fail'].includes(downloads.get(task.id)?.status ?? ''))
+      expect(downloads.get(task.id)).toMatchObject({ status: 'fail', streamId: chosen.id, error: expect.stringContaining('重新解析') })
+      expect(fetchImpl).not.toHaveBeenCalled()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves a pre-existing file and concurrent same-title downloads including retries', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'mediagrab-collision-'))
+    const downloads = new TaskService({
+      repo: new FakeTaskRepository() as never, platforms: {} as never, dataDir: root,
+      media: { streamsForDownload: async ({ cid }: { cid: number }) => [{
+        id: 'video:80', kind: 'video', available: true, url: 'https://example.com/' + cid, backupUrls: [],
+      }] } as never,
+      config: { get: () => ({ savePath: root, downloadPoolSize: 2 }) } as never,
+      fetchImpl: async (url) => new Response(String(url)),
+    })
+    try {
+      await writeFile(path.join(root, '合集.mp4'), 'original')
+      const create = (cid: number) => downloads.create({ bvid: 'BV1GJ411x7h7', cid, mode: 'video', qn: 80, title: '合集' })
+      const [{ task: first }, { task: second }] = await Promise.all([create(1), create(2)])
+      await waitFor(() => downloads.list().every((task) => task.status === 'success'))
+      const names = [first, second].map((task) => downloads.get(task.id)!.fileName)
+      expect(new Set(names)).toEqual(new Set(['合集 (2).mp4', '合集 (3).mp4']))
+      downloads.retry(first.id)
+      await waitFor(() => downloads.get(first.id)?.status === 'success')
+      expect(downloads.get(first.id)).toMatchObject({ fileName: '合集 (4).mp4', files: [{ kind: 'video', fileName: '合集 (4).mp4' }] })
+      expect(await readFile(path.join(root, '合集.mp4'), 'utf8')).toBe('original')
+      for (const [i, name] of names.entries()) expect(await readFile(path.join(root, name), 'utf8')).toBe('https://example.com/' + (i + 1))
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('keeps a selected public Douyin format or fails instead of switching to a yt-dlp format', async () => {
@@ -472,6 +633,8 @@ describe('TaskService task identity', () => {
       }) as typeof fetch,
     })
 
+    const snapshots: TaskSnapshot[] = []
+    taskService.subscribe(event => { if (event.type === 'task-update') snapshots.push(event.task) })
     try {
       const result = await taskService.create({ platform: 'douyin', input: media.input, mode: 'video+audio', audioContainer: 'm4a', title: media.title })
       await waitFor(() => {
@@ -479,6 +642,9 @@ describe('TaskService task identity', () => {
         return status === 'success' || status === 'fail'
       })
       expect(taskService.get(result.task.id)).toMatchObject({ totalBytes: 8, downloadedBytes: 8 })
+      expect(snapshots.filter(task => task.phase === 'video').map(task => task.totalBytes)).toEqual([0, 0])
+      expect(snapshots.find(task => task.phase === 'audio')).toMatchObject({ downloadedBytes: 5, totalBytes: 0, speedBps: 0 })
+      expect(snapshots.find(task => task.phase === 'merge')).toMatchObject({ status: 'merging', totalBytes: 8, speedBps: 0 })
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -601,6 +767,46 @@ describe('TaskService task identity', () => {
     }
   })
 
+  it.each([
+    ['bytes 0-2/3', 'abc', 'success'],
+    ['bytes 0-1/3', 'ab', 'fail'],
+    ['bytes 1-2/3', 'bc', 'fail'],
+    ['bytes 0-2/3', 'ab', 'fail'],
+    ['bytes 0-2/*', 'abc', 'fail'],
+    ['', 'abc', 'fail'],
+  ])('requests the complete Bilibili stream and validates 206 %s (%s)', async (range, data, status) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'mediaGrab-range-'))
+    const requests: Headers[] = []
+    const stream = { id: 'video:32', kind: 'video', available: true, url: 'https://example.com/main', backupUrls: ['https://example.com/alt'] }
+    const downloads = new TaskService({
+      repo: new FakeTaskRepository() as never, platforms: {} as never, dataDir: root,
+      media: { streamsForDownload: async () => [stream] } as never,
+      config: { get: () => ({ savePath: root, downloadPoolSize: 1 }) } as never,
+      fetchImpl: async (_, init) => {
+        const headers = new Headers(init?.headers)
+        requests.push(headers)
+        if (requests.length === 1) return new Response(null, { status: 403 })
+        if (headers.get('range') !== 'bytes=0-') return new Response(null, { status: 567 })
+        return new Response(new TextEncoder().encode(data), { status: 206, headers: { 'content-range': range } })
+      },
+    })
+    try {
+      const { task } = await downloads.create({ bvid: 'BV1GJ411x7h7', cid: 1, mode: 'video', qn: 32, title: 'clip' })
+      await waitFor(() => ['success', 'fail'].includes(downloads.get(task.id)?.status ?? ''))
+      expect(requests.map(h => h.get('range'))).toEqual(['bytes=0-', 'bytes=0-'])
+      expect(downloads.get(task.id)?.status).toBe(status)
+      const file = path.join(root, 'clip.mp4')
+      if (status === 'success') {
+        expect(await readFile(file, 'utf8')).toBe(data)
+        expect(downloads.get(task.id)).toMatchObject({ downloadedBytes: 3, totalBytes: 3 })
+      } else {
+        await expect(access(file)).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('falls back to an alternate stream URL when the primary URL fails', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'mediaGrab-fallback-'))
     const repo = new FakeTaskRepository()
@@ -710,6 +916,19 @@ describe('TaskService task identity', () => {
       expect(taskService.get(result.task.id)).toMatchObject({ status: 'success', files: [{ kind: 'video', fileName: 'separate-video.mp4' }, { kind: 'audio', fileName: 'separate-audio.m4a' }] })
       expect(probe('separate-video.mp4')).toEqual(['video', 'audio'])
       expect(probe('separate-audio.m4a')).toEqual(['audio'])
+
+      // Only the second file collides. The pair must move together, without an orphan video.
+      await rm(path.join(root, 'separate-video.mp4'))
+      await writeFile(path.join(root, 'separate-audio.m4a'), 'existing audio')
+      taskService.retry(result.task.id)
+      await waitFor(() => taskService.get(result.task.id)?.status === 'success')
+      expect(taskService.get(result.task.id)?.files).toEqual([
+        { kind: 'video', fileName: 'separate-video (2).mp4' }, { kind: 'audio', fileName: 'separate-audio (2).m4a' },
+      ])
+      expect(await readFile(path.join(root, 'separate-audio.m4a'), 'utf8')).toBe('existing audio')
+      await expect(access(path.join(root, 'separate-video.mp4'))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(probe('separate-video (2).mp4')).toEqual(['video', 'audio'])
+      expect(probe('separate-audio (2).m4a')).toEqual(['audio'])
     } finally {
       await rm(root, { recursive: true, force: true })
     }

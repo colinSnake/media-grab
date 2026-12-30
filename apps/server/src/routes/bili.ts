@@ -1,5 +1,6 @@
 import { parseRequestSchema, playurlRequestSchema } from '@mediagrab/shared'
 import type { FastifyPluginAsync } from 'fastify'
+import { publicSource } from '../download/task-source.js'
 import { parseBody } from '../lib/validate.js'
 import type { Services } from '../services.js'
 
@@ -17,7 +18,8 @@ export const biliRoutes: FastifyPluginAsync<BiliRoutesDeps> = async (app, opts) 
   /** 链接解析：视频信息 + 分P + 各档位可用性 */
   app.post('/api/parse', async (req) => {
     const body = parseBody(parseRequestSchema, req.body)
-    return opts.services.platforms.parse(body.input, body.page)
+    const result = await opts.services.platforms.parse(body.input, body.page)
+    return { ...result, input: publicSource(result.input) }
   })
 
   /** 取流：候选流 + 可用性 + 编码信息（M2 的下载引擎复用同一份结果） */

@@ -42,13 +42,13 @@ describe('日志脱敏', () => {
     expect(redactCookie('')).toBe('')
   })
 
-  it('请求头脱敏只动 Cookie', () => {
+  it('请求头脱敏保留安全的 Referer', () => {
     const headers = redactHeaders({ Cookie: COOKIE, Referer: 'https://www.bilibili.com/' })
     expect(headers.Cookie).not.toContain(SESSDATA)
     expect(headers.Referer).toBe('https://www.bilibili.com/')
   })
 
-  it('URL 里的签名参数被遮罩，其余参数保留', () => {
+  it('URL 只保留允许的公开标识和取流参数', () => {
     const url = redactUrl(
       'https://api.bilibili.com/x/player/wbi/playurl?bvid=BV1GJ411x7h7&w_rid=abc123&csrf=secret&fnval=4048',
     )
@@ -66,4 +66,11 @@ describe('日志脱敏', () => {
     expect(redactTicket('eyJhbGciOiJIUzI1NiJ9.abc.def')).toBe('eyJhbG********')
     expect(redactTicket(null)).toBe('')
   })
+})
+
+it('does not log authorization, private share parameters or URL credentials', () => {
+  const url = 'https://reader:private@example.test/note?xsec_token=private&new_sig=private#private'
+  expect(JSON.stringify(redactHeaders({ Authorization: 'Bearer private', Referer: url }))).not.toContain('private')
+  expect(redactUrl(url)).not.toContain('private')
+  expect(redactUrl('/api/cover?media_token=private')).not.toContain('private')
 })

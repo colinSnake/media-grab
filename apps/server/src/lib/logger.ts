@@ -33,21 +33,8 @@ const SECRET_COOKIE_KEYS = new Set([
   'ac_time_value',
 ])
 
-/** 设备指纹类：保留前 4 位便于排障，其余遮罩（RISK §4） */
+/** 设备指纹类：保留前 4 位便于排障，其余遮罩 */
 const FINGERPRINT_COOKIE_KEYS = new Set(['buvid3', 'buvid4', 'b_nut', 'buvid_fp'])
-
-/** URL query 里需要遮罩的参数名 */
-const SECRET_QUERY_KEYS = new Set([
-  'csrf',
-  'hexsign',
-  'sign',
-  'w_rid',
-  'sessdata',
-  'access_token',
-  'access_key',
-  'bili_jct',
-  'ticket',
-])
 
 /** 前缀保留 + 星号遮罩 */
 export function maskSecret(value: string, keep = 4): string {
@@ -79,29 +66,30 @@ export function redactCookie(cookie: string | null | undefined): string {
     .join('; ')
 }
 
-/** 请求头脱敏：Cookie 走 redactCookie，其余原样（值可能是签名，交 redactUrl 处理） */
 export function redactHeaders(headers: Record<string, string | undefined>): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [key, value] of Object.entries(headers)) {
     if (value === undefined) continue
-    out[key] = key.toLowerCase() === 'cookie' ? redactCookie(value) : value
+    const name = key.toLowerCase()
+    if (name === 'cookie') out[key] = redactCookie(value)
+    else if (['authorization', 'proxy-authorization', 'set-cookie', 'x-mediagrab-token'].includes(name)) out[key] = '***'
+    else out[key] = name === 'referer' ? redactUrl(value) : value
   }
   return out
 }
 
-/** URL 脱敏：遮罩 query 中的签名/票据参数，路径与其余参数保留 */
 export function redactUrl(raw: string): string {
-  let url: URL
   try {
-    url = new URL(raw)
+    const url = new URL(raw)
+    url.username = url.password = url.hash = ''
+    for (const [key, value] of [...url.searchParams]) {
+      if (!((key === 'bvid' && /^BV[\w]{10}$/.test(value)) ||
+        (['fnval', 'qn', 'cid', 'aid', 'p'].includes(key) && /^\d+$/.test(value)))) url.searchParams.delete(key)
+    }
+    return url.href
   } catch {
-    return raw.replace(/([?&](?:csrf|hexsign|sign|w_rid|ticket)=)[^&]*/gi, '$1***')
+    return raw.split(/[?#]/, 1)[0]!
   }
-
-  for (const key of [...url.searchParams.keys()]) {
-    if (SECRET_QUERY_KEYS.has(key.toLowerCase())) url.searchParams.set(key, '***')
-  }
-  return url.toString()
 }
 
 /** 票据/签名值脱敏（保留前 6 位便于比对是否换新） */

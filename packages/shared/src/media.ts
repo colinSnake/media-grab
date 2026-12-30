@@ -43,10 +43,16 @@ export const mediaParseResultSchema = z.object({
 export type MediaParseResult = z.infer<typeof mediaParseResultSchema>
 
 /** Client-facing media details never contain upstream URLs or request headers. */
-export const publicMediaStreamSchema = mediaStreamSchema.omit({ url: true, backupUrls: true, httpHeaders: true }).extend({
+export const publicMediaStreamSchema = mediaStreamSchema.pick({
+  id: true, kind: true, combined: true, label: true, width: true, height: true, codecs: true,
+  mimeType: true, bitrate: true, sizeBytes: true, available: true, reason: true,
+}).extend({
   preview: z.string().startsWith('/api/cover?ref=').optional(),
 })
-export const publicMediaParseResultSchema = mediaParseResultSchema.omit({ streams: true, cover: true }).extend({
+export const publicMediaParseResultSchema = mediaParseResultSchema.pick({
+  platform: true, id: true, input: true, title: true, authorName: true,
+  durationSec: true, itemCount: true, capabilities: true,
+}).extend({
   cover: z.string().startsWith('/api/cover?ref=').or(z.literal('')),
   streams: z.array(publicMediaStreamSchema),
 })

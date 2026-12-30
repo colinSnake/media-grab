@@ -1,5 +1,6 @@
+import { z } from 'zod'
 import type { Database } from './db.js'
-import { accountPlatformSchema, accountStatusSchema, taskSnapshotSchema, type AccountPlatform, type AccountStatus, type TaskSnapshot } from '@mediagrab/shared'
+import { accountPlatformSchema, accountStatusSchema, taskSnapshotSchema, type AccountPlatform, type AccountStatus } from '@mediagrab/shared'
 
 /**
  * 行数据读取辅助。
@@ -267,6 +268,12 @@ export class SettingsRepository {
   }
 }
 
+const storedTaskSchema = taskSnapshotSchema.extend({
+  privateInput: z.literal(true).optional(),
+  pendingRemoval: z.literal(true).optional(),
+})
+export type StoredTask = z.infer<typeof storedTaskSchema>
+
 /** 持久化下载任务快照；任务的业务状态由 TaskService 推进，仓储只负责可靠读写。 */
 export class TaskRepository {
   #db: Database
@@ -275,17 +282,17 @@ export class TaskRepository {
     this.#db = db
   }
 
-  list(): TaskSnapshot[] {
+  list(): StoredTask[] {
     const rows = this.#db
-      .prepare('SELECT snapshot, created_at FROM tasks ORDER BY updated_at DESC')
+      .prepare('SELECT id, snapshot, created_at FROM tasks ORDER BY updated_at DESC')
       .all()
-    const result: TaskSnapshot[] = []
+    const result: StoredTask[] = []
     for (const row of rows) {
       const raw = asString(row['snapshot'])
       if (raw === null) continue
       try {
-        const parsed = taskSnapshotSchema.safeParse(JSON.parse(raw))
-        if (parsed.success) result.push({ ...parsed.data, createdAt: asNumber(row['created_at']) ?? parsed.data.createdAt ?? parsed.data.updatedAt })
+        const parsed = storedTaskSchema.safeParse(JSON.parse(raw))
+        if (parsed.success && parsed.data.id === row['id']) result.push({ ...parsed.data, createdAt: asNumber(row['created_at']) ?? parsed.data.createdAt ?? parsed.data.updatedAt })
       } catch {
         // 损坏的历史任务不应阻塞应用启动；诊断信息留给数据库检查工具。
       }
@@ -293,20 +300,20 @@ export class TaskRepository {
     return result
   }
 
-  get(id: string): TaskSnapshot | null {
+  get(id: string): StoredTask | null {
     const row = this.#db.prepare('SELECT snapshot, created_at FROM tasks WHERE id = ?').get(id)
     if (row === undefined) return null
     const raw = asString(row['snapshot'])
     if (raw === null) return null
     try {
-      const parsed = taskSnapshotSchema.safeParse(JSON.parse(raw))
-      return parsed.success ? { ...parsed.data, createdAt: asNumber(row['created_at']) ?? parsed.data.createdAt ?? parsed.data.updatedAt } : null
+      const parsed = storedTaskSchema.safeParse(JSON.parse(raw))
+      return parsed.success && parsed.data.id === id ? { ...parsed.data, createdAt: asNumber(row['created_at']) ?? parsed.data.createdAt ?? parsed.data.updatedAt } : null
     } catch {
       return null
     }
   }
 
-  save(task: TaskSnapshot): void {
+  save(task: StoredTask): void {
     const now = task.updatedAt
     this.#db
       .prepare(

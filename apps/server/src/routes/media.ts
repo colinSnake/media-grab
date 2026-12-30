@@ -1,4 +1,5 @@
-import { mediaParseRequestSchema, platformCoverReferer, platformForCoverHost, type PublicMediaParseResult } from '@mediagrab/shared'
+import { mediaParseRequestSchema, platformCoverReferer, platformForCoverHost, publicMediaParseResultSchema } from '@mediagrab/shared'
+import { publicMessage, publicSource, sourceIdentity } from '../download/task-source.js'
 import { randomBytes } from 'node:crypto'
 import type { FastifyPluginAsync } from 'fastify'
 import { ApiError } from '../lib/errors.js'
@@ -71,15 +72,27 @@ export const mediaRoutes: FastifyPluginAsync<MediaRoutesDeps> = async (app, opts
   app.post('/api/media/parse', async (req) => {
     const body = parseBody(mediaParseRequestSchema, req.body)
     const parsed = await opts.services.media.parse(body.input)
-    const result: PublicMediaParseResult = {
+    return publicMediaParseResultSchema.parse({
       ...parsed,
+      input: publicSource(parsed.input),
+      id: sourceIdentity(parsed.id, parsed.input),
+      title: publicMessage(parsed.title),
+      authorName: publicMessage(parsed.authorName),
       cover: registerPreview(parsed.cover),
-      streams: parsed.streams.map(({ url, backupUrls: _backupUrls, httpHeaders: _httpHeaders, ...stream }) => ({
-        ...stream,
-        ...(stream.kind === 'image' ? { preview: registerPreview(url) } : {}),
-      })),
-    }
-    return result
+      streams: parsed.streams.map(stream => {
+        if (publicMessage(stream.id) !== stream.id) {
+          throw new ApiError('INVALID_MEDIA_ID', '资源标识包含临时地址，请重新解析', 'invalid', 422)
+        }
+        return {
+          ...stream,
+          label: publicMessage(stream.label ?? ''),
+          reason: publicMessage(stream.reason ?? ''),
+          codecs: stream.codecs && publicMessage(stream.codecs),
+          mimeType: stream.mimeType && publicMessage(stream.mimeType),
+          preview: stream.kind === 'image' ? registerPreview(stream.url) : undefined,
+        }
+      }),
+    })
   })
 
 /** 平台封面 CDN 在部分浏览器/WebView 中会被拦截，改由本地核心代取并缓存。 */
@@ -118,5 +131,6 @@ export const mediaRoutes: FastifyPluginAsync<MediaRoutesDeps> = async (app, opts
       .send(await readCoverBody(response))
   })
 
-  app.get('/api/extractor/check', async () => opts.services.media.extractorStatus())
+  app.get<{ Querystring: { refresh?: string } }>('/api/extractor/check', async req =>
+    opts.services.media.extractorStatus(req.query.refresh === '1'))
 }
