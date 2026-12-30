@@ -56,9 +56,9 @@ async function main() {
     run('./configure', [
       '--cc=/usr/bin/clang', `--pkg-config=${path.join(pkgconf, 'pkgconf')}`, '--pkg-config-flags=--static',
       '--disable-autodetect', '--disable-everything', '--disable-shared', '--enable-static', '--disable-doc', '--disable-network', '--disable-debug',
-      '--enable-gpl', '--enable-libx264', '--enable-zlib', '--enable-ffmpeg', '--enable-ffprobe', '--disable-ffplay',
+      '--enable-gpl', '--enable-libx264', '--enable-videotoolbox', '--enable-zlib', '--enable-ffmpeg', '--enable-ffprobe', '--disable-ffplay',
       '--enable-protocol=file,pipe', '--enable-demuxer=mov,image2,image2pipe,rawvideo', '--enable-muxer=mp4,image2,image2pipe,rawvideo,null,hash',
-      '--enable-decoder=h264,aac,png,mjpeg,rawvideo', '--enable-encoder=libx264,png,wrapped_avframe,pcm_s16le,rawvideo', '--enable-parser=h264,aac,png,mjpeg',
+      '--enable-decoder=h264,hevc,aac,png,mjpeg,rawvideo', '--enable-encoder=libx264,hevc_videotoolbox,png,wrapped_avframe,pcm_s16le,rawvideo', '--enable-parser=h264,hevc,aac,png,mjpeg',
       '--enable-filter=scale,pad,crop,format,setsar,aformat,aresample,null,anull', '--enable-bsf=aac_adtstoasc',
     ], ffmpeg)
     run('/usr/bin/make', [`-j${jobs}`, 'ffmpeg', 'ffprobe'], ffmpeg)

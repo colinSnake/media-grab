@@ -1,14 +1,11 @@
 import { timingSafeEqual } from 'node:crypto'
 import type { FastifyPluginAsync } from 'fastify'
 import { z } from 'zod'
-import { upscaleCreateSchema } from '@mediagrab/shared'
-import { repairStrokesSchema } from '@mediagrab/shared'
+import { upscaleCreateSchema, repairStrokesSchema, upscaleGrantSchema, type UpscaleTaskList } from '@mediagrab/shared'
 import type { Services } from '../services.js'
 import { coreProof, matchesCoreToken } from '../lib/core-auth.js'
 import { invalid } from '../upscale/service.js'
 
-const selection = z.object({ path: z.string().min(1).max(4096), proof: z.string().regex(/^[a-f0-9]{64}$/) }).strict()
-const grantSchema = z.object({ input: selection, directory: selection, kind: z.enum(['video', 'image']).default('video') }).strict()
 export const upscaleRoutes: FastifyPluginAsync<{ services: Services; coreToken?: string }> = async (app, { services, coreToken }) => {
   // This local filesystem API is intentionally unavailable to unauthenticated browser deployments.
   app.addHook('onRequest', async (req, reply) => {
@@ -17,7 +14,7 @@ export const upscaleRoutes: FastifyPluginAsync<{ services: Services; coreToken?:
     }
   })
   app.get('/api/upscale/capability', async () => (await services.upscale.capabilities(true)).capability)
-  app.get('/api/upscale/tasks', async () => ({ tasks: services.upscale.list(), storageReason: services.upscale.storageReason }))
+  app.get('/api/upscale/tasks', async (): Promise<UpscaleTaskList> => ({ tasks: services.upscale.list(), storageReason: services.upscale.storageReason }))
   app.get<{ Params: { id: string } }>('/api/upscale/tasks/:id/thumbnail', async (req, reply) => {
     const image = await services.upscale.thumbnail(req.params.id)
     return reply.header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff').type('image/png').send(image)
@@ -27,7 +24,7 @@ export const upscaleRoutes: FastifyPluginAsync<{ services: Services; coreToken?:
     return reply.header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff').type('image/png').send(image)
   })
   app.post('/api/upscale/grants', async (req) => {
-    const parsed = grantSchema.safeParse(req.body)
+    const parsed = upscaleGrantSchema.safeParse(req.body)
     if (!parsed.success) throw invalid('文件选择参数不合法')
     for (const selectionKind of ['input', 'directory'] as const) {
       const value = parsed.data[selectionKind]
@@ -61,4 +58,5 @@ export const upscaleRoutes: FastifyPluginAsync<{ services: Services; coreToken?:
     return reply.status(204).send()
   })
   app.post<{ Params: { id: string } }>('/api/upscale/tasks/:id/cancel', async (req) => services.upscale.cancel(req.params.id))
+  app.post<{ Params: { id: string } }>('/api/upscale/tasks/:id/retry', async (req) => services.upscale.retry(req.params.id))
 }

@@ -16,6 +16,7 @@ describe('upscale file access is desktop-authenticated', () => {
           expect((await app.inject({ method, url })).statusCode).toBe(403)
         }
         expect((await app.inject({ method: 'DELETE', url: `/api/upscale/tasks/${randomUUID()}` })).statusCode).toBe(403)
+        expect((await app.inject({ method: 'POST', url: `/api/upscale/tasks/${randomUUID()}/retry` })).statusCode).toBe(403)
       } finally { await app.close() }
     }
   })
@@ -47,6 +48,21 @@ describe('upscale file access is desktop-authenticated', () => {
       expect((await app.inject({ url: '/api/upscale/tasks', headers: { ...headers, origin: 'https://evil.test' } })).statusCode).toBe(403)
     } finally { await app.close() }
   })
+})
+it('retries only a recorded task through the authenticated desktop endpoint', async () => {
+  const token = 'f'.repeat(64), id = randomUUID()
+  const services = createServices({ config: defaultAppConfig(), dbPath: ':memory:' })
+  const retry = vi.spyOn(services.upscale, 'retry').mockResolvedValue({ id, status: 'queued' } as never)
+  const app = await buildApp({ config: defaultAppConfig(), services, coreToken: token, logger: false })
+  try {
+    const url = `/api/upscale/tasks/${id}/retry`
+    expect((await app.inject({ method: 'POST', url })).statusCode).toBe(403)
+    expect(retry).not.toHaveBeenCalled()
+    const response = await app.inject({ method: 'POST', url, headers: { 'x-mediagrab-token': token, origin: 'tauri://localhost' } })
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toMatchObject({ id, status: 'queued' })
+    expect(retry).toHaveBeenCalledWith(id)
+  } finally { await app.close() }
 })
 
 

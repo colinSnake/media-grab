@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { z } from 'zod'
 import { repairStrokesSchema } from '@mediagrab/shared'
+import { videoLimits } from './video-limits.js'
 
 const absolute = z.string().min(1).max(4096).refine(path.isAbsolute)
 const timestamp = z.number().finite().nonnegative()
@@ -29,11 +30,20 @@ export const upscaleRecordSchema = z.object({
     error: z.object({ code: z.string(), message: z.string() }).optional(),
     result: result.optional(),
   }),
-  identity: z.string().min(1), work: absolute.optional(), pendingOutput: result.optional(), repair: repairStrokesSchema.optional(),
+  identity: z.string().min(1), work: absolute.optional(), publishWork: absolute.optional(), pendingOutput: result.optional(), repair: repairStrokesSchema.optional(),
 }).superRefine((record, context) => {
-  if (record.pendingOutput && (!record.work || !insideWork(record.work, record.pendingOutput.path) || record.pendingOutput.path === record.task.output)) context.addIssue({ code: z.ZodIssueCode.custom, path: ['pendingOutput'], message: '候选输出必须位于任务专属临时目录内' })
+  const candidateIsOwned = Boolean(record.pendingOutput && (
+    (record.work && insideWork(record.work, record.pendingOutput.path))
+    || (record.publishWork && insideWork(record.publishWork, record.pendingOutput.path))
+  ))
+  if (record.pendingOutput && (!candidateIsOwned || record.pendingOutput.path === record.task.output)) context.addIssue({ code: z.ZodIssueCode.custom, path: ['pendingOutput'], message: '候选输出必须位于任务专属临时目录内' })
   const media = record.task.media
-  if (media && record.task.kind === 'video' && (media.width > 1920 || media.height > 1080 || media.width % 2 !== 0 || media.height % 2 !== 0)) context.addIssue({ code: z.ZodIssueCode.custom, path: ['task', 'media'], message: '视频任务尺寸超出范围' })
+  if (media && record.task.kind === 'video' && (media.width > videoLimits.maxWidth || media.height > videoLimits.maxHeight || media.width * media.height > videoLimits.maxPixels || media.width % 2 !== 0 || media.height % 2 !== 0)) context.addIssue({ code: z.ZodIssueCode.custom, path: ['task', 'media'], message: '视频任务尺寸超出范围' })
   if (media && record.task.kind === 'image' && (media.width * media.height > 8_000_000 || media.frames !== 1)) context.addIssue({ code: z.ZodIssueCode.custom, path: ['task', 'media'], message: '图片任务超过像素或帧数上限' })
   if (record.work && !path.basename(record.work).startsWith(`.mediagrab-upscale-${record.task.id}-`)) context.addIssue({ code: z.ZodIssueCode.custom, path: ['work'], message: '临时目录不属于任务' })
+  if (record.publishWork && (
+    path.dirname(record.publishWork) !== path.dirname(record.task.output)
+    || !path.basename(record.publishWork).startsWith(`.mediagrab-upscale-${record.task.id}-publish-`)
+    || path.basename(record.publishWork).length <= `.mediagrab-upscale-${record.task.id}-publish-`.length
+  )) context.addIssue({ code: z.ZodIssueCode.custom, path: ['publishWork'], message: '发布暂存目录不属于任务' })
 })

@@ -465,6 +465,10 @@ fn start_core(app: &AppHandle, token: &str) -> Result<Option<Child>, String> {
         .env_remove("CYGWIN")
         .env("HOST", "127.0.0.1")
         .env("MEDIAGRAB_DESKTOP_CORE", "1")
+        .env(
+            "MEDIAGRAB_DESKTOP_DEBUG",
+            if cfg!(debug_assertions) { "1" } else { "0" },
+        )
         .env("MEDIAGRAB_CORE_TOKEN", token)
         .env("PORT", "9070")
         .env("DATA_DIR", &data_dir)

@@ -11,11 +11,12 @@ import { UpscaleProbeLoader } from '../lib/upscale-probe'
 import { RepairPreviewRequests, repairResponseError } from '../lib/repair-preview'
 import './upscale.css'
 
-function describe(media: UpscaleMedia, kind: UpscaleKind): string {
+export function describeUpscaleMedia(media: UpscaleMedia, kind: UpscaleKind): string {
   const dimensions = `${media.width}×${media.height} → ${media.width * 2}×${media.height * 2}`
   if (kind === 'image') return `${dimensions} · 单张图片 · PNG 输出`
   const [n, d = '1'] = media.fps.split('/')
-  return `${dimensions} · ${(Number(n) / Number(d)).toFixed(3)} fps · ${media.duration.toFixed(2)} 秒 · ${media.frames} 帧 · ${media.audio ? 'AAC 原样复制' : '无音轨'}`
+  const fps = Number(n) / Number(d)
+  return `${dimensions} · 帧率 ${Number(fps.toFixed(3))} fps · 时长 ${media.duration.toFixed(2)} 秒 · 总帧数 ${media.frames} 帧 · ${media.audio ? 'AAC 原样复制' : '无音轨'}`
 }
 export function UpscalePage() {
   const { capability: cap, error: engineError, retry: retryEngine } = useUpscaleEngine()
@@ -43,6 +44,7 @@ export function UpscalePage() {
   const [probing, setProbing] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [queueBusy, setQueueBusy] = useState(false)
+  const queueAction = useRef(false)
   const [probeError, setProbeError] = useState('')
   const [probeRevision, setProbeRevision] = useState(0)
   const [probeLoader] = useState(() => new UpscaleProbeLoader(upscaleApi.grant))
@@ -142,8 +144,10 @@ export function UpscalePage() {
     return () => { active = false; image.onload = null }
   }, [sourcePreviewUrl, strokes, preview, canvasRevision])
   const perform = async (fn: () => Promise<void>) => {
+    if (queueAction.current) return
+    queueAction.current = true
     setQueueBusy(true); setError('')
-    try { await fn() } catch (e) { setError((e as Error).message) } finally { setQueueBusy(false) }
+    try { await fn() } catch (e) { setError((e as Error).message) } finally { queueAction.current = false; setQueueBusy(false) }
   }
   const choose = async (selectionKind: 'input' | 'directory') => {
     if (formBusy || starting.current) return
@@ -251,7 +255,7 @@ export function UpscalePage() {
         </div>
         {probing ? <div className="upscale-preview checking" role="status"><LoaderCircle className="spin" /><div><strong>正在自动检查素材</strong><span>正在检查{kind === 'image' ? '图片尺寸' : '视频、时间线'}和输出目录，请稍候。</span></div></div>
           : probeError ? <div className="upscale-preview failed" role="alert"><AlertTriangle /><div><strong>素材检查未通过</strong><span>{probeError}</span></div><button className="icon-button upscale-probe-retry" type="button" data-tooltip="重新检查素材" aria-label="重新检查素材" disabled={picking || submitting} onClick={() => { probeLoader.invalidate(); setProbeRevision((v) => v + 1) }}><RotateCw /></button></div>
-          : preview && <div className="upscale-preview" role="status"><Check /><div><strong>媒体检查通过</strong><span>{describe(preview.media, kind)}</span></div></div>}
+          : preview && <div className="upscale-preview" role="status"><Check /><div><strong>媒体检查通过</strong><span>{describeUpscaleMedia(preview.media, kind)}</span></div></div>}
         {kind === 'image' && <div className="upscale-repair-control">
           <label className="upscale-repair-toggle"><input type="checkbox" checked={repairEnabled} disabled={!input || formBusy || imageUnavailable || (!repairEnabled && repairUnavailable)} onChange={(event) => { setRepairEnabled(event.target.checked); clearStrokes(); setRepairPreviewUrl(''); setRepairError('') }} /><span>修补选定区域</span></label>{repairUnavailable && <p className="upscale-repair-unavailable" role="status">{cap?.repairReason || '图片修补不可用，请检查模型与运行时'}</p>}
           {repairEnabled && <>
@@ -264,7 +268,7 @@ export function UpscalePage() {
             <div className="upscale-repair-actions"><button className="upscale-button secondary" type="button" disabled={!strokes.length || repairBusy || !preview || repairUnavailable} onClick={() => void generateRepairPreview()}>{repairBusy ? <LoaderCircle className="spin" /> : <Sparkles />}生成修补预览</button>{repairBusy && <button className="upscale-button secondary" type="button" onClick={cancelRepairPreview}>取消预览</button>}<span>{repairPreviewUrl ? '请确认修补效果后再发起超分' : '仅处理手动画选区域'}</span></div>
           </>}
         </div>}
-        <div className="upscale-form-footer"><p>{kind === 'image' ? 'PNG / JPG / JPEG · ≤800 万像素 · PNG 输出 · 不覆盖原图；当前动漫模型更适合插画' : 'H.264 / MP4 · ≤1080p · ≤10 分钟 · 不覆盖原片'}</p>
+        <div className="upscale-form-footer"><p>{kind === 'image' ? 'PNG / JPG / JPEG · ≤800 万像素 · PNG 输出 · 不覆盖原图；当前动漫模型更适合插画' : '输入 H.264 / H.265（HEVC）/ MP4 · ≤4K · ≤10 分钟 · 2× 输出：超过 4K 用 HEVC（H.265），4K 及以下用 H.264 · 不覆盖原片；4K 处理较慢'}</p>
           <div className="upscale-actions"><button className="upscale-button primary" type="button" disabled={formBusy || !preview || !parsedName.success || !cap?.available || imageUnavailable || Boolean(storageReason) || (repairEnabled && (repairUnavailable || !repairPreviewUrl))} aria-busy={submitting} onClick={() => void start()}>{submitting ? <LoaderCircle className="spin" /> : <Play />}{repairEnabled ? '确认并发起超分' : '发起超分'}</button></div>
         </div>
         {error && <p className="upscale-error" role="alert"><AlertTriangle />{error}</p>}
@@ -274,6 +278,10 @@ export function UpscalePage() {
         <div className="upscale-job-list">
         {visibleTasks.length === 0 && <div className="upscale-empty"><Monitor /><strong>{tasks.length === 0 ? '暂无超分任务' : '暂无符合条件的任务'}</strong><p>{tasks.length === 0 ? '发起超分后，处理进度和成片会显示在这里。' : '切换任务状态查看其他记录。'}</p></div>}
         {visibleTasks.map((task) => <UpscaleTaskCard key={task.id} task={task} busy={queueBusy}
+          onRetry={(item) => void perform(async () => {
+            const restarted = await upscaleApi.retry(item.id)
+            setTasks((old) => old.map((current) => current.id === restarted.id ? restarted : current))
+          })}
           onRemove={(item) => void perform(async () => {
             await upscaleApi.remove(item.id)
             removedIds.current.add(item.id)

@@ -46,7 +46,7 @@ describe('upscale input boundaries', () => {
   it('accepts CFR SDR and preserves the rational rate', () => { expect(supportedMedia(probe()).frames).toBe(26) })
   it.each([
     ['HDR', { color_transfer: 'smpte2084' }], ['10 bit', { pix_fmt: 'yuv420p10le' }],
-    ['oversized', { width: 3840 }], ['odd size', { width: 127 }], ['unknown frames and stream duration', { nb_read_frames: 'N/A', duration: 'N/A' }],
+    ['oversized', { width: 3842 }], ['odd size', { width: 127 }], ['unknown frames and stream duration', { nb_read_frames: 'N/A', duration: 'N/A' }],
     ['too many frames', { nb_read_frames: '36001' }], ['VFR', { avg_frame_rate: '23/1' }],
     ['rotation', { side_data_list: [{ rotation: 90 }] }], ['non-square pixel', { sample_aspect_ratio: '2:1' }],
     ['nonzero start', { start_time: '1' }], ['unknown start', { start_time: 'N/A' }], ['unknown stream duration', { duration: 'N/A' }], ['unknown fps', { avg_frame_rate: '0/0' }],
@@ -98,6 +98,13 @@ describe('upscale input boundaries', () => {
     await chmod(file, 0); await expect(inputIdentity(file)).rejects.toThrow(); await chmod(file, 0o600)
     await expect(inputIdentity(root)).rejects.toThrow()
   })
+})
+it('reserves the source snapshot before copying and keeps the original processing budget afterward', () => {
+  const media = supportedMedia(probe()), sourceBytes = 10_000_000
+  const processing = requiredSpace(media, sourceBytes)
+  expect(() => ensureSpace(processing + sourceBytes / 2, media, sourceBytes, sourceBytes)).toThrow('空间不足')
+  expect(() => ensureSpace(processing + sourceBytes, media, sourceBytes, sourceBytes)).not.toThrow()
+  expect(() => ensureSpace(processing, media, sourceBytes)).not.toThrow()
 })
 describe('bounded PNG stream', () => {
   const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('0000000049454e4400000000', 'hex')])
@@ -167,6 +174,18 @@ it('rejects insufficient/unknown free disk before generating frames', () => {
   expect(() => ensureSpace(required, media, 100)).not.toThrow()
   expect(() => ensureSpace(required - 1, media, 100)).toThrow('空间不足')
 })
+it('bounds 4K temporary frames to the same pixel budget as twelve 1080p frames', () => {
+  const media = { ...supportedMedia(probe()), frames: 60, duration: 1 }
+  expect(requiredSpace({ ...media, width: 3840, height: 2160 }, 100)).toBe(1_054_534_912)
+  expect(requiredSpace({ ...media, width: 1920, height: 1080 }, 100)).toBe(1_054_534_912)
+})
+it('persists supported 4K video tasks without dropping history on restart', () => {
+  const task = { id: '56465656-466b-4666-8666-566666666666', kind: 'video', input: '/tmp/fish.mp4', output: '/tmp/fish-2x.mp4',
+    model: 'realesr-animevideov3-x2', status: 'queued', stage: 'queued', completedFrames: 0, createdAt: 1, updatedAt: 1,
+    media: { width: 3840, height: 2160, fps: '60/1', frames: 1202, duration: 1202 / 60, audio: false } }
+  expect(upscaleRecordSchema.safeParse({ task, identity: 'fixture' }).success).toBe(true)
+  expect(upscaleRecordSchema.safeParse({ task: { ...task, media: { ...task.media, width: 3842 } }, identity: 'fixture' }).success).toBe(false)
+})
 it('checks actual PTS for hidden VFR and requires monotonic output DTS', async () => {
   const media = supportedMedia(probe())
   const frames = Array.from({ length: 26 }, (_, i) => ({ best_effort_timestamp_time: String(i / 24), pkt_dts_time: String(i / 24) }))
@@ -178,13 +197,35 @@ it('checks actual PTS for hidden VFR and requires monotonic output DTS', async (
   frames[12]!.best_effort_timestamp_time = String(12 / 24); frames[12]!.pkt_dts_time = '0'
   await expect(timeline('fixture', media, tools, processFixture, true)).rejects.toThrow('DTS')
 })
+it('validates B-frame input DTS in packet decode order, not decoded frame display order', async () => {
+  const media = supportedMedia(probe())
+  const frames = Array.from({ length: 26 }, (_, i) => ({ best_effort_timestamp_time: String(i / 24), pkt_dts_time: String(i / 24) }))
+  // The reported HEVC repeats frame-associated DTS while all packet DTS increase.
+  frames[12]!.pkt_dts_time = frames[11]!.pkt_dts_time
+  const packets = Array.from({ length: 26 }, (_, i) => ({ dts_time: String((i - 4) / 24) }))
+  const processes = { run: async (_file: string, args: string[]) => JSON.stringify(args.includes('-show_packets') ? { packets } : { frames }) } as unknown as Processes
+  const tools = { ffprobe: 'fixture' } as Tools
+  await expect(timeline('bframes.mp4', media, tools, processes)).resolves.toBeUndefined()
+  await expect(timeline('output.mp4', media, tools, processes, true)).rejects.toThrow(/DTS/)
+})
+it.each(['duplicate', 'backwards', 'missing', 'wrong count'])('rejects %s packet DTS even when display PTS are perfect', async (mode) => {
+  const frames = Array.from({ length: 26 }, (_, i) => ({ best_effort_timestamp_time: String(i / 24) }))
+  const packets: Array<{ dts_time?: string }> = Array.from({ length: 26 }, (_, i) => ({ dts_time: String((i - 4) / 24) }))
+  if (mode === 'duplicate') packets[12]!.dts_time = packets[11]!.dts_time
+  if (mode === 'backwards') packets[12]!.dts_time = packets[10]!.dts_time
+  if (mode === 'missing') delete packets[12]!.dts_time
+  if (mode === 'wrong count') packets.pop()
+  const processes = { run: async (_file: string, args: string[]) => JSON.stringify(args.includes('-show_packets') ? { packets } : { frames }) } as unknown as Processes
+  await expect(timeline('bad-dts.mp4', supportedMedia(probe()), { ffprobe: 'fixture' } as Tools, processes)).rejects.toThrow(/DTS|帧数/)
+})
 it.each(['24/1', '24000/1001', '60/1'])('accepts millisecond-rounded CFR input at %s without loosening output checks', async (fps) => {
   const [n, d] = fps.split('/').map(Number)
   const frameRate = n! / d!
   // Covers an entire long clip; compare to the global grid to catch drift.
   const media = { ...supportedMedia(probe()), fps, frames: 4464, duration: 4464 / frameRate }
   const frames = Array.from({ length: media.frames }, (_, i) => ({ best_effort_timestamp_time: (Math.round(i / frameRate * 1000) / 1000).toFixed(6) }))
-  const processFixture = { run: async () => JSON.stringify({ frames }) } as unknown as Processes
+  const packets = Array.from({ length: media.frames }, (_, i) => ({ dts_time: String(i / frameRate) }))
+  const processFixture = { run: async (_file: string, args: string[]) => JSON.stringify(args.includes('-show_packets') ? { packets } : { frames }) } as unknown as Processes
   const tools = { ffmpeg: 'fixture', ffprobe: 'fixture', engine: 'fixture', models: 'fixture' }
   await expect(timeline('fixture', media, tools, processFixture)).resolves.toBeUndefined()
   // Use an exact first DTS so output rejection is specifically due to rounded PTS.
@@ -259,7 +300,8 @@ describe('CFR frame-rate metadata rounding', () => {
     const media = supportedMedia(roundedThirtyFpsProbe())
     expect(media).toMatchObject({ fps: '30/1', frames: 738, duration: 24.6 })
     const frames = Array.from({ length: media.frames }, (_, i) => ({ best_effort_timestamp_time: (Math.round(i / 30 * 16000) / 16000).toFixed(6) }))
-    const fixtureProcesses = { run: async () => JSON.stringify({ frames }) } as unknown as Processes
+    const packets = Array.from({ length: media.frames }, (_, i) => ({ dts_time: String(i / 30) }))
+    const fixtureProcesses = { run: async (_file: string, args: string[]) => JSON.stringify(args.includes('-show_packets') ? { packets } : { frames }) } as unknown as Processes
     await expect(timeline('fixture', media, { ffprobe: 'fixture' } as Tools, fixtureProcesses)).resolves.toBeUndefined()
     frames[369]!.best_effort_timestamp_time = String(369 / 30 + 0.004)
     await expect(timeline('fixture', media, { ffprobe: 'fixture' } as Tools, fixtureProcesses)).rejects.toThrow('VFR')

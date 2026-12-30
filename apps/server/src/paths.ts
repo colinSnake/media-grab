@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -54,6 +55,24 @@ export function resolveDbPath(
   const override = process.env.DB_PATH
   if (override !== undefined && override.trim() !== '') return path.resolve(override)
   return path.join(resolveDataDir(moduleDir), 'mediaGrab.db')
+}
+
+/** Keep existing SQLite locations; desktop task artifacts have a stable home. */
+export function resolveTaskDataDir(dbPath: string): string | undefined {
+  if (dbPath === ':memory:') return undefined
+  const override = process.env.MEDIAGRAB_TASK_DATA_DIR
+  if (override?.trim()) return path.resolve(override)
+  // Keep debug desktop and installed-app smoke runs inside their explicitly
+  // isolated data root instead of touching the real user's home cache.
+  const desktopTestData = process.env.MEDIAGRAB_DESKTOP_TEST_DATA_DIR
+  if (process.env.MEDIAGRAB_DESKTOP_DEBUG === '1' && desktopTestData?.trim()) {
+    return path.join(path.resolve(desktopTestData), 'tasks')
+  }
+  const smokeData = process.env.MEDIAGRAB_SMOKE_DATA_DIR
+  if (process.env.MEDIAGRAB_STARTUP_DIAGNOSTICS === '1' && smokeData?.trim()) return path.join(path.resolve(smokeData), 'tasks')
+  return process.env.MEDIAGRAB_DESKTOP_CORE === '1'
+    ? path.join(os.homedir(), '.mediagrab', 'tasks', createHash('sha256').update(path.resolve(dbPath)).digest('hex').slice(0, 16))
+    : path.join(path.dirname(dbPath), 'tasks')
 }
 
 /**

@@ -6,12 +6,12 @@ import { createServer } from 'vite'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
-let vite, UpscaleEngineProvider, GlobalUpscaleEngineStatus, UpscaleTaskCard, UpscalePage, UpscaleEngineStatus, DownloadServiceStatus, UpscaleProbeLoader, installDesktopContextMenuGuard
+let vite, UpscaleEngineProvider, GlobalUpscaleEngineStatus, UpscaleTaskCard, UpscalePage, describeUpscaleMedia, UpscaleEngineStatus, DownloadServiceStatus, UpscaleProbeLoader, installDesktopContextMenuGuard
 before(async () => {
   // Load actual TS/TSX with the project's existing Vite; no browser, ports, or user tasks.
-  vite = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true, include: [] }, esbuild: { jsx: 'automatic' }, server: { middlewareMode: true, hmr: false, watch: null } })
+  vite = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true, include: [] }, esbuild: { jsx: 'automatic' }, server: { middlewareMode: true, hmr: false, ws: false, watch: null } })
   ;({ UpscaleEngineProvider, GlobalUpscaleEngineStatus } = await vite.ssrLoadModule('/src/components/UpscaleEngineProvider.tsx'))
-  ;({ UpscalePage } = await vite.ssrLoadModule('/src/components/UpscalePage.tsx'))
+  ;({ UpscalePage, describeUpscaleMedia } = await vite.ssrLoadModule('/src/components/UpscalePage.tsx'))
   ;({ UpscaleEngineStatus } = await vite.ssrLoadModule('/src/components/UpscaleEngineStatus.tsx'))
   ;({ DownloadServiceStatus } = await vite.ssrLoadModule('/src/components/DownloadServiceStatus.tsx'))
   ;({ UpscaleProbeLoader } = await vite.ssrLoadModule('/src/lib/upscale-probe.ts'))
@@ -22,6 +22,56 @@ after(async () => { await vite?.close() })
 
 const fixture = { id: 'fixture', input: '/fixture/源视频.mp4', output: '/fixture/成片.mp4', model: 'realesr-animevideov3-x2', stage: 'encoding', completedFrames: 12, media: { width: 128, height: 72, fps: '24/1', frames: 24, duration: 1, audio: true }, createdAt: 1, updatedAt: 1 }
 const render = (status, busy = false, extra = {}) => renderToStaticMarkup(createElement(UpscaleTaskCard, { task: { ...fixture, status, ...extra }, busy, onCancel() {}, onOpen() {}, onRemove() {} }))
+test('failed, cancelled and interrupted tasks expose redo immediately before delete', () => {
+  for (const status of ['failed', 'cancelled', 'interrupted']) {
+    const html = render(status)
+    assert.match(html, /aria-label="重做任务 成片.mp4"/)
+    assert.ok(html.indexOf('upscale-job-retry') < html.indexOf('upscale-job-remove'))
+    for (const [button] of render(status, true).matchAll(/<button\b[^>]*>/g)) assert.match(button, /disabled=""/)
+  }
+  for (const status of ['queued', 'running', 'succeeded']) assert.doesNotMatch(render(status), /upscale-job-retry/)
+})
+test('cover loading retries transient saturation and stops on cancellation or permanent failure', async () => {
+  const { loadUpscaleCover } = await vite.ssrLoadModule('/src/lib/upscale-cover.ts')
+  let calls = 0, pauses = []
+  const png = new Blob(['fixture PNG'], { type: 'image/png' })
+  const loaded = await loadUpscaleCover(async () => ++calls < 3 ? new Response('', { status: 429 }) : new Response(png), new AbortController().signal, async (ms) => { pauses.push(ms) })
+  assert.equal(await loaded.text(), 'fixture PNG'); assert.equal(calls, 3); assert.deepEqual(pauses, [750, 1500])
+  calls = 0
+  assert.equal(await loadUpscaleCover(async () => { calls++; return new Response('', { status: 404 }) }, new AbortController().signal, async () => {}), undefined)
+  assert.equal(calls, 1)
+  const controller = new AbortController(); calls = 0
+  assert.equal(await loadUpscaleCover(async () => { calls++; return new Response('', { status: 503 }) }, controller.signal, async () => { controller.abort() }), undefined)
+  assert.equal(calls, 1)
+})
+
+const referenceVideo = { width: 3840, height: 2160, fps: '60/1', frames: 1202, duration: 20.033333, audio: false }
+const imageMedia = { ...fixture.media, fps: '1/1', frames: 1, duration: 0, audio: false }
+
+test('upscale preflight distinguishes video frame rate, duration, and total frames', () => {
+  assert.equal(describeUpscaleMedia(referenceVideo, 'video'), '3840×2160 → 7680×4320 · 帧率 60 fps · 时长 20.03 秒 · 总帧数 1202 帧 · 无音轨')
+  assert.match(describeUpscaleMedia({ ...referenceVideo, fps: '30000/1001' }, 'video'), /帧率 29\.97 fps/)
+})
+test('upscale image preflight keeps the image-only description', () => {
+  assert.equal(describeUpscaleMedia(imageMedia, 'image'), '128×72 → 256×144 · 单张图片 · PNG 输出')
+})
+test('upscale video card labels frame rate and processing progress separately', () => {
+  const html = render('running', false, { media: referenceVideo, completedFrames: 601 })
+  assert.match(html, /<span>帧率 60 fps<\/span><span>00:20<\/span>/)
+  assert.match(html, /<span>处理进度 601 \/ 1,202 帧<\/span>/)
+  assert.match(html, /<progress [^>]*value="49\.5"/)
+  assert.match(html, /<strong>49%<\/strong>/)
+})
+test('upscale image card labels progress in images without exposing a frame rate', () => {
+  const html = render('running', false, { kind: 'image', media: imageMedia, completedFrames: 0 })
+  assert.match(html, /<span>单张图片<\/span>/)
+  assert.doesNotMatch(html, /fps|帧率/)
+  assert.match(html, /<span>处理进度 0 \/ 1 张图片<\/span>/)
+})
+test('upscale video form explains the codec for 2× output above and at or below 4K', () => {
+  const html = renderToStaticMarkup(createElement(UpscaleEngineProvider, null, createElement(UpscalePage)))
+  assert.match(html, /2× 输出：超过 4K 用 HEVC（H\.265），4K 及以下用 H\.264/)
+})
 
 test('upscale queue exposes deletion for queued and all terminal states, never while running', () => {
   for (const status of ['queued', 'succeeded', 'failed', 'cancelled', 'interrupted']) {
