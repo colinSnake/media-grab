@@ -113,6 +113,19 @@ describe('YtDlpAdapter', () => {
     expect(result.capabilities).toMatchObject({ video: true, audio: true, download: true })
   })
 
+  it('小红书仅返回占位标题且没有可用资源时提示更新分享链接', async () => {
+    const adapter = new YtDlpAdapter({
+      platform: 'xiaohongshu',
+      exec: async () => ({
+        stdout: JSON.stringify({ id: 'unavailable', title: 'XiaoHongShu video #unavailable', formats: [], thumbnails: [] }),
+        stderr: '',
+      }),
+    })
+    await expect(adapter.parse('https://www.xiaohongshu.com/explore/unavailable')).rejects.toMatchObject({
+      code: 'XHS_NO_MEDIA', httpStatus: 422, message: expect.stringContaining('完整分享链接'),
+    })
+  })
+
   it('小红书纯图文将 CDN thumbnails 转为可下载图片选项，不把视频封面当成图片', async () => {
     let extractorArgs: readonly string[] = []
     const adapter = new YtDlpAdapter({
@@ -246,6 +259,42 @@ describe('YtDlpAdapter', () => {
     expect(fetchImpl).toHaveBeenCalledOnce()
   })
 
+  it('启动已选抖音公开资源时重新请求当前地址，其他资源仍走正常解析', async () => {
+    const input = 'https://www.douyin.com/video/123'
+    const streamId = 'douyin-public:hd'
+    const exec = vi.fn(async () => ({ stdout: JSON.stringify({ id: '123', formats: [] }), stderr: '' }))
+    const cookieProvider = vi.fn(() => undefined)
+    let version = 0
+    const fetchImpl = vi.fn(async () => {
+      const model = { video_list: [{ main_url: `https://v3.douyinvod.com/${++version}.mp4`, video_meta: { file_id: 'hd' } }] }
+      const result = { gid: '123', video_model: JSON.stringify(model) }
+      const data = { storeState: { detail: { videoData: { result } } } }
+      return new Response(`<script>window._SSR_DATA = ${JSON.stringify({ data })}</script>`)
+    })
+    const adapter = new YtDlpAdapter({ platform: 'douyin', exec, fetchImpl, cookieProvider, gate: new ExtractorGate(0) })
+    for (const attempt of [1, 2]) {
+      const parsed = await adapter.parse(input, { streamId })
+      expect(parsed.streams[0]).toMatchObject({ id: streamId, url: `https://v3.douyinvod.com/${attempt}.mp4` })
+    }
+    expect(exec).not.toHaveBeenCalled()
+    expect(cookieProvider).not.toHaveBeenCalled()
+    await adapter.parse(input, { streamId: '1080p' })
+    expect(exec).toHaveBeenCalledOnce()
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
+  it('取消或找不到原抖音公开作品时不切换到其他来源', async () => {
+    const input = 'https://www.douyin.com/video/123'
+    const streamId = 'douyin-public:hd'
+    const exec = vi.fn(async () => ({ stdout: JSON.stringify({ id: '123', formats: [] }), stderr: '' }))
+    const fetchImpl = vi.fn(async () => new Response('<html/>'))
+    const adapter = new YtDlpAdapter({ platform: 'douyin', exec, fetchImpl, gate: new ExtractorGate(0) })
+    await expect(adapter.parse(input, { streamId })).rejects.toMatchObject({ code: 'DOUYIN_DETAILS_UNAVAILABLE' })
+    await expect(adapter.parse(input, { streamId, signal: AbortSignal.abort() })).rejects.toMatchObject({ code: 'TASK_CANCELLED' })
+    expect(exec).not.toHaveBeenCalled()
+    expect(fetchImpl).toHaveBeenCalledOnce()
+  })
+
   it('把 extractor 限流映射为可重试风险错误', async () => {
     const adapter = new YtDlpAdapter({
       platform: 'xiaohongshu',
@@ -327,7 +376,7 @@ describe('YtDlpAdapter', () => {
         const index = args.indexOf('--cookies')
         cookiePath = String(args[index + 1])
         cookieFileContents = await readFile(cookiePath, 'utf8')
-        return { stdout: JSON.stringify({ id: 'x', formats: [] }), stderr: '' }
+        return { stdout: JSON.stringify({ id: 'x', formats: [{ vcodec: 'h264', url: 'https://example.com/x.mp4' }] }), stderr: '' }
       },
     })
 
@@ -350,5 +399,29 @@ describe('YtDlpAdapter', () => {
     })
     await adapter.parse('https://www.youtube.com/watch?v=example')
     await expect(access(cookieFile)).rejects.toThrow()
+  })
+})
+
+describe('packaged yt-dlp startup', () => {
+  it('allows the slower macOS single-file executable to initialise before probing or parsing', async () => {
+    const { ytDlpTimeouts } = await import('./ytdlp.js')
+    const executable = '/Applications/MediaGrab.app/Contents/Resources/resources/media-tools/darwin-arm64/yt-dlp'
+    const bundled = ytDlpTimeouts(executable, 'darwin', executable)
+    expect(bundled.probe).toBeGreaterThan(47_000)
+    expect(bundled.parse).toBeGreaterThan(bundled.probe)
+    expect(ytDlpTimeouts('/custom/yt-dlp', 'darwin', executable)).toEqual({ probe: 30_000, parse: 45_000 })
+    expect(ytDlpTimeouts('yt-dlp', 'linux', undefined)).toEqual({ probe: 30_000, parse: 45_000 })
+  })
+
+  it('reports a process timeout without disclosing the command or input URL', async () => {
+    const warn = vi.fn()
+    const adapter = new YtDlpAdapter({
+      platform: 'xiaohongshu', logger: { warn } as never,
+      exec: async () => { throw Object.assign(new Error('Command failed: /secret/yt-dlp https://example.com/?token=private'), { killed: true, signal: 'SIGTERM' }) },
+    })
+    await expect(adapter.parse('https://www.xiaohongshu.com/explore/abc')).rejects.toMatchObject({
+      code: 'EXTRACTOR_TIMEOUT', httpStatus: 504, message: expect.stringContaining('超时'),
+    })
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/secret|token=|https:/)
   })
 })

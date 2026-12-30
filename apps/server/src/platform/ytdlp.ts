@@ -10,12 +10,26 @@ import { ApiError } from '../lib/errors.js'
 import type { Logger } from '../lib/logger.js'
 import { silentLogger } from '../lib/logger.js'
 import { findRepoRoot } from '../paths.js'
-import { resolveYtDlpExecutable } from '../media-tools.js'
+import { resolveBundledTool, resolveYtDlpExecutable } from '../media-tools.js'
 import { ExtractorGate } from './extractor-gate.js'
-import { parsePublicDouyinVideo } from './douyin-public.js'
+import { DOUYIN_PUBLIC_PREFIX, parsePublicDouyinVideo } from './douyin-public.js'
 
 const execFileAsync = promisify(execFile)
 const moduleDir = path.dirname(fileURLToPath(import.meta.url))
+
+// The bundled macOS executable unpacks and loads native libraries on each launch.
+// A cold --version alone took 43–47 seconds on the 0.1.1 Apple Silicon build.
+export function ytDlpTimeouts(executable: string, platform = process.platform, bundled = resolveBundledTool('yt-dlp')) {
+  return platform === 'darwin' && executable === bundled
+    ? { probe: 90_000, parse: 120_000 }
+    : { probe: 30_000, parse: 45_000 }
+}
+
+function timedOut(error: unknown): boolean {
+  return error instanceof Error && 'killed' in error && error.killed === true &&
+    'signal' in error && error.signal === 'SIGTERM'
+}
+
 type ExecLike = (
   file: string,
   args: readonly string[],
@@ -193,7 +207,7 @@ export class YtDlpAdapter {
         await chmod(cookiePath, 0o600)
         commandArgs = ['--cookies', cookiePath, ...args]
       }
-      return await this.#exec(this.#executable, commandArgs, { timeout: 45_000, maxBuffer: 16 * 1024 * 1024, signal })
+      return await this.#exec(this.#executable, commandArgs, { timeout: ytDlpTimeouts(this.#executable).parse, maxBuffer: 16 * 1024 * 1024, signal })
     } catch (error) {
       if (!this.#allowPythonFallback || !/not found|enoent|cannot find/i.test(error instanceof Error ? error.message : String(error))) {
         throw error
@@ -204,7 +218,23 @@ export class YtDlpAdapter {
     }
   }
 
-  async parse(input: string, options?: { signal?: AbortSignal }): Promise<MediaParseResult> {
+  private async parseDouyinPublic(input: string, signal?: AbortSignal): Promise<MediaParseResult> {
+    try {
+      const video = await this.#gate.run(() => parsePublicDouyinVideo(input, this.#fetch, signal), signal)
+      if (video) return video
+      throw new ApiError('DOUYIN_DETAILS_UNAVAILABLE', '抖音公开页未返回该作品的可用详情，请确认它在浏览器中可播放并重新解析', 'permission', 403)
+    } catch (error) {
+      if (signal?.aborted) throw new ApiError('TASK_CANCELLED', '任务已取消', 'invalid', 400)
+      if (error instanceof ApiError) throw error
+      throw new ApiError('DOUYIN_PUBLIC_FETCH_FAILED', '抖音公开页请求失败，请检查网络后重试', 'network', 502)
+    }
+  }
+
+  async parse(input: string, options?: { signal?: AbortSignal; streamId?: string }): Promise<MediaParseResult> {
+    // Only the public page issues these ids. Refresh its URLs on each start or retry.
+    if (this.platform === 'douyin' && options?.streamId?.startsWith(DOUYIN_PUBLIC_PREFIX)) {
+      return this.parseDouyinPublic(input, options.signal)
+    }
     let stdout: string
     try {
       const args = ['--dump-single-json', '--no-warnings', '--no-playlist', '--skip-download', '--ignore-no-formats-error']
@@ -214,18 +244,14 @@ export class YtDlpAdapter {
     } catch (error) {
       if (error instanceof ApiError) throw error
       if (options?.signal?.aborted) throw new ApiError('TASK_CANCELLED', '任务已取消', 'invalid', 400)
-      this.#logger.warn({ platform: this.platform, error: error instanceof Error ? error.message : String(error) }, 'yt-dlp 解析失败')
+      // execFile's error message includes the full command, signed input URL and cookies path.
+      this.#logger.warn({ platform: this.platform, timedOut: timedOut(error) }, 'yt-dlp 解析失败')
+      if (timedOut(error)) {
+        throw new ApiError('EXTRACTOR_TIMEOUT', `${platformLabel[this.platform]}解析超时，请检查网络和 yt-dlp 后重试。`, 'network', 504)
+      }
       const message = error instanceof Error ? error.message : String(error)
       if (this.platform === 'douyin' && /fresh cookies|failed to download web detail JSON/i.test(message)) {
-        try {
-          const publicVideo = await this.#gate.run(() => parsePublicDouyinVideo(input, this.#fetch, options?.signal), options?.signal)
-          if (publicVideo !== undefined) return publicVideo
-          throw new ApiError('DOUYIN_DETAILS_UNAVAILABLE', 'yt-dlp 与抖音公开页都未取得该作品的可用详情，请确认它在浏览器中可播放', 'permission', 403)
-        } catch (fallbackError) {
-          if (options?.signal?.aborted) throw new ApiError('TASK_CANCELLED', '任务已取消', 'invalid', 400)
-          if (fallbackError instanceof ApiError) throw fallbackError
-          throw new ApiError('DOUYIN_PUBLIC_FETCH_FAILED', '抖音公开页请求失败，请检查网络后重试', 'network', 502)
-        }
+        return this.parseDouyinPublic(input, options?.signal)
       }
       if (/not found|enoent|cannot find/i.test(message)) {
         throw new ApiError('EXTRACTOR_UNAVAILABLE', '未找到 yt-dlp。请安装 yt-dlp 并将其加入 PATH，或在设置中配置可执行文件路径。', 'fatal', 503)
@@ -250,7 +276,7 @@ export class YtDlpAdapter {
       if (/private video|video unavailable|not available in your country/i.test(message)) {
         throw new ApiError('MEDIA_PERMISSION_DENIED', '该内容需要登录、受限或当前身份无权访问。', 'permission', 403)
       }
-      throw new ApiError('EXTRACTOR_FAILED', `${platformLabel[this.platform]}解析失败：${message}`, 'network', 502)
+      throw new ApiError('EXTRACTOR_FAILED', `${platformLabel[this.platform]}解析失败，请确认链接可访问并检查 yt-dlp 版本。`, 'network', 502)
     }
 
     let info: YtDlpInfo
@@ -292,6 +318,11 @@ export class YtDlpAdapter {
         })
       }
     }
+    // --ignore-no-formats-error keeps photo notes usable, but also returns a
+    // placeholder title for inaccessible notes. Do not offer an empty selection.
+    if (this.platform === 'xiaohongshu' && streams.length === 0) {
+      throw new ApiError('XHS_NO_MEDIA', '小红书未返回可下载的视频或图片。请确认笔记可浏览，再从小红书复制完整分享链接。', 'invalid', 422)
+    }
     const video = streams.some((stream) => stream.kind === 'video')
     const audio = streams.some((stream) => stream.kind === 'audio' || stream.combined)
     const image = streams.some((stream) => stream.kind === 'image')
@@ -313,9 +344,10 @@ export class YtDlpAdapter {
 export async function checkYtDlp(candidate = ''): Promise<{ available: boolean; path: string; version: string; error: string }> {
   const executable = candidate.trim() || defaultYtDlpExecutable()
   try {
-    const result = await execFileAsync(executable, ['--version'], { timeout: 30_000 })
+    const result = await execFileAsync(executable, ['--version'], { timeout: ytDlpTimeouts(executable).probe })
     return { available: true, path: executable, version: result.stdout.trim(), error: '' }
   } catch (error) {
+    if (timedOut(error)) return { available: false, path: executable, version: '', error: 'yt-dlp 启动超时，请重新检查组件。' }
     if (candidate.trim() === '' && /not found|enoent|cannot find/i.test(error instanceof Error ? error.message : String(error))) {
       try {
         const result = await execFileAsync('python3', ['-m', 'yt_dlp', '--version'], { timeout: 5_000 })

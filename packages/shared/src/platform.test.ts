@@ -1,14 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { detectPlatform, parseMediaInput, platformCoverReferer, platformForCoverHost, platformForHost } from './platform.js'
+import { platformCatalog, type Platform, detectPlatform, parseMediaInput, platformCoverReferer, platformForCoverHost, platformForHost } from './platform.js'
 import { mediaParseResultSchema } from './media.js'
 
+const inputFixtures = {
+  bilibili: 'BV1GJ411x7h7',
+  douyin: 'https://v.douyin.com/abc123/',
+  xiaohongshu: 'https://www.xiaohongshu.com/explore/abc',
+  youtube: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+} satisfies Record<Exclude<Platform, 'unknown'>, string>
+
 describe('platform input', () => {
+  it.each(platformCatalog)('recognizes the registered $platform fixture and rejects lookalike domains', ({ platform, domains }) => {
+    expect(detectPlatform(inputFixtures[platform])).toBe(platform)
+    for (const host of domains) expect(detectPlatform('https://' + host + '.example.org/watch?v=1')).toBe('unknown')
+  })
+  it('keeps the catalog and the required input fixtures in sync', () => {
+    expect(platformCatalog.map(item => item.platform).sort()).toEqual(Object.keys(inputFixtures).sort())
+  })
   it('识别目录中配置的平台域名', () => {
-    expect(detectPlatform('BV1GJ411x7h7')).toBe('bilibili')
-    expect(detectPlatform('https://v.douyin.com/abc123/')).toBe('douyin')
-    expect(detectPlatform('https://www.xiaohongshu.com/explore/abc')).toBe('xiaohongshu')
     expect(detectPlatform('https://youtu.be/dQw4w9WgXcQ')).toBe('youtube')
-    expect(detectPlatform('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toBe('youtube')
   })
 
   it('从包含说明文字的 YouTube 分享文本中提取链接', () => {
